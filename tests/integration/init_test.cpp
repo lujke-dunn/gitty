@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 #include "../helpers/test_repo.h"
-#include "../../a-git-clone/include/core/workspace.h"
-#include "../../a-git-clone/include/commands/init_command.h"
+#include "core/workspace.h"
+#include "commands/init_command.h"
 #include <filesystem>
 
 namespace fs = std::filesystem;
