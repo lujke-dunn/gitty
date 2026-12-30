@@ -209,7 +209,8 @@ std::string formatDate(std::int64_t timestamp, const std::string& timezone, cons
       return buffer;
     case DateStyle::IsoStrict:
       std::snprintf(buffer, sizeof(buffer), "%04d-%02d-%02dT%02d:%02d:%02d%s", parts.tm_year + 1900, parts.tm_mon + 1,
-                    parts.tm_mday, parts.tm_hour, parts.tm_min, parts.tm_sec, formatOffset(offset, true).c_str());
+                    parts.tm_mday, parts.tm_hour, parts.tm_min, parts.tm_sec,
+                    offset == 0 ? "Z" : formatOffset(offset, true).c_str());
       return buffer;
     case DateStyle::Rfc2822:
       std::snprintf(buffer, sizeof(buffer), "%s, %d %s %d %02d:%02d:%02d %s", kWeekdays[parts.tm_wday],

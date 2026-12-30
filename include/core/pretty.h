@@ -80,7 +80,6 @@ class CommitFormatter {
                                const std::string& suffix, bool color) const;
 
   private:
-    const Database& database;
     const Decorations* decorations;
     PrettyOptions pretty;
     OidAbbreviator abbreviator;

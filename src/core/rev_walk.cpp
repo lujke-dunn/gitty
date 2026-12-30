@@ -88,16 +88,28 @@ namespace {
     return line.substr(0, close + 1);
   }
 
+  bool matchesAnyLine(const std::regex& pattern, const std::string& text) {
+    size_t start = 0;
+    while (start <= text.size()) {
+      size_t end = text.find('\n', start);
+      std::string line = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+      if (std::regex_search(line, pattern)) return true;
+      if (end == std::string::npos) break;
+      start = end + 1;
+    }
+    return false;
+  }
+
   bool anyMatches(const std::vector<std::regex>& patterns, const std::string& text) {
     for (const auto& pattern : patterns) {
-      if (std::regex_search(text, pattern)) return true;
+      if (matchesAnyLine(pattern, text)) return true;
     }
     return false;
   }
 
   bool allMatch(const std::vector<std::regex>& patterns, const std::string& text) {
     for (const auto& pattern : patterns) {
-      if (!std::regex_search(text, pattern)) return false;
+      if (!matchesAnyLine(pattern, text)) return false;
     }
     return true;
   }

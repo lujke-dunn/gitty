@@ -269,7 +269,7 @@ CommitMessageParts splitMessage(const std::string& message) {
 }
 
 CommitFormatter::CommitFormatter(const Database& database, const Decorations* decorations, PrettyOptions options)
-    : database(database), decorations(decorations), pretty(std::move(options)), abbreviator(database) {}
+    : decorations(decorations), pretty(std::move(options)), abbreviator(database) {}
 
 std::string CommitFormatter::decorationsFor(const std::string& oid, const std::string& prefix,
                                             const std::string& separator, const std::string& suffix,

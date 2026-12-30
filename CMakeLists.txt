@@ -79,6 +79,7 @@ add_executable(gitty_tests
         tests/unit/commit_test.cpp
         tests/integration/commit_command_test.cpp
         tests/integration/log_test.cpp
+        tests/integration/log_compat_test.cpp
         tests/integration/foundation_test.cpp
         tests/unit/object_layer_test.cpp
         tests/unit/object_parser_test.cpp
@@ -87,6 +88,8 @@ add_executable(gitty_tests
         tests/unit/config_test.cpp
         tests/unit/refs_test.cpp
         tests/unit/revision_test.cpp
+        tests/unit/rev_walk_test.cpp
+        tests/unit/log_support_test.cpp
 )
 target_link_libraries(gitty_tests
         gitty_core
