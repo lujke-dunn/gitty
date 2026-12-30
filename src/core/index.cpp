@@ -40,7 +40,7 @@ namespace {
 
   size_t paddingFor(size_t pathLength) {
     size_t entrySize = kFixedEntrySize + pathLength;
-    return (8 - (entrySize % 8)) % 8;
+    return 8 - (entrySize % 8);
   }
 }
 
