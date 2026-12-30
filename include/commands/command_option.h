@@ -71,4 +71,16 @@ class MultiStringOption : public CommandOption {
     bool isSet() const override; 
 };
 
+class SeparatorOption : public CommandOption {
+  private:
+    std::vector<std::string>* values;
+    bool* seen;
+
+  public:
+    SeparatorOption(std::vector<std::string>* vals, bool* seenFlag, const std::string& help);
+
+    int parse(int argc, char* argv[], int currentPos) override;
+    bool isSet() const override;
+};
+
 #endif

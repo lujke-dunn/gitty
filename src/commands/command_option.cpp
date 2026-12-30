@@ -69,3 +69,19 @@ int MultiStringOption::parse(int argc, char* argv[], int currentPos) {
 bool MultiStringOption::isSet() const {
   return !values->empty(); 
 }
+
+SeparatorOption::SeparatorOption(std::vector<std::string>* vals, bool* seenFlag, const std::string& help) : CommandOption("--", "", help), values(vals), seen(seenFlag) {
+  *seen = false;
+}
+
+int SeparatorOption::parse(int argc, char* argv[], int currentPos) {
+  *seen = true;
+  for (int i = currentPos + 1; i < argc; i++) {
+    values->push_back(argv[i]);
+  }
+  return argc - currentPos;
+}
+
+bool SeparatorOption::isSet() const {
+  return *seen;
+}
