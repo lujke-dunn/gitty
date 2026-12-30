@@ -50,6 +50,11 @@ add_library(gitty_core STATIC
         src/core/tree_reader.cpp
         src/core/reflog.cpp
         src/core/worktree_update.cpp
+        src/core/date.cpp
+        src/core/output.cpp
+        src/core/rev_walk.cpp
+        src/core/graph.cpp
+        src/core/pretty.cpp
         src/commands/checkout_command.cpp
         src/commands/log_command.cpp
         src/commands/status_command.cpp
@@ -87,6 +92,7 @@ add_executable(gitty_tests
         tests/unit/commit_test.cpp
         tests/integration/commit_command_test.cpp
         tests/integration/log_test.cpp
+        tests/integration/log_compat_test.cpp
         tests/integration/foundation_test.cpp
         tests/unit/object_layer_test.cpp
         tests/unit/object_parser_test.cpp
@@ -111,6 +117,8 @@ add_executable(gitty_tests
         tests/integration/checkout_test.cpp
         tests/unit/diff_test.cpp
         tests/integration/diff_command_test.cpp
+        tests/unit/rev_walk_test.cpp
+        tests/unit/log_support_test.cpp
 )
 target_link_libraries(gitty_tests
         gitty_core
