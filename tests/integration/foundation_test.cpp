@@ -20,12 +20,16 @@ protected:
     std::unique_ptr<ScopedCwd> cwd;
     std::unique_ptr<ScopedEnv> home;
     std::unique_ptr<ScopedEnv> ceiling;
+    std::unique_ptr<ScopedEnv> committerName;
+    std::unique_ptr<ScopedEnv> committerEmail;
 
     void SetUp() override {
         root = repo.getPath();
         fs::create_directories(root / "home");
         home = std::make_unique<ScopedEnv>("HOME", (root / "home").string());
         ceiling = std::make_unique<ScopedEnv>("GIT_CEILING_DIRECTORIES", root.parent_path().string());
+        committerName = std::make_unique<ScopedEnv>("GIT_COMMITTER_NAME", "Test User");
+        committerEmail = std::make_unique<ScopedEnv>("GIT_COMMITTER_EMAIL", "test@example.com");
         testing::internal::CaptureStdout();
         InitCommand(root.string()).execute();
         testing::internal::GetCapturedStdout();

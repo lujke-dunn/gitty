@@ -10,15 +10,6 @@
 #include "core/author.h"
 
 
-/**
- * Test format for commit object.
- *
- * Commit objects follow the below order.
- * @format tree <oid>\nparent <oid>\nauthor <info>\ncommiter <info>\n\n<message>\n
- * @see commit.h for further dissertation regarding commit object implementation
- * @see author.h for info about author format effects on the commit object
- *
- */
 class CommitFormatTest : public ::testing::Test {
 protected:
     std::string fakeTreeOid    = "88e38705fdbd3608cddbe904b67c731f3234c451";
@@ -54,7 +45,7 @@ protected:
 
 TEST_F(CommitFormatTest, RootCommitHasNoParentLine) {
     const Author author = makeAuthor();
-    const Commit commit(fakeTreeOid, "", author, "Initial Commit");
+    const Commit commit(fakeTreeOid, {}, author, "Initial Commit");
     const std::string content = commit.getContent();
 
     EXPECT_TRUE(content.find("parent") == std::string::npos) << "Root commit must not have a parent line";
@@ -62,38 +53,37 @@ TEST_F(CommitFormatTest, RootCommitHasNoParentLine) {
 
 TEST_F(CommitFormatTest, NonRootCommitLineOrder) {
     const Author author = makeAuthor();
-    const Commit commit(fakeTreeOid, fakeParentOid, author, "Second commit");
+    const Commit commit(fakeTreeOid, {fakeParentOid}, author, "Second commit");
     auto  lines = splitLines(commit.getContent());
 
     ASSERT_GE(lines.size(), 6);
-    EXPECT_TRUE(lines[0].find("tree " == nullptr));
-    EXPECT_TRUE(lines[1].find("parent " == nullptr));
-    EXPECT_TRUE(lines[2].find("author " == nullptr));
-    EXPECT_TRUE(lines[3].find("commiter" == nullptr));
+    EXPECT_EQ(lines[0], "tree " + fakeTreeOid);
+    EXPECT_EQ(lines[1], "parent " + fakeParentOid);
+    EXPECT_EQ(lines[2].rfind("author ", 0), 0u);
+    EXPECT_EQ(lines[3].rfind("committer ", 0), 0u);
     EXPECT_EQ(lines[4], "");
     EXPECT_EQ(lines[5], "Second commit");
 }
 
 TEST_F(CommitFormatTest, RootCommitLineOrder) {
     const Author author = makeAuthor();
-    const Commit commit(fakeTreeOid, "", author, "Initial Commit");
+    const Commit commit(fakeTreeOid, {}, author, "Initial Commit");
     auto  lines  = splitLines(commit.getContent());
 
     ASSERT_GE(lines.size(), 5);
-    EXPECT_TRUE(lines[0].find("tree " == nullptr));
-    EXPECT_TRUE(lines[1].find("author " == nullptr));
-    EXPECT_TRUE(lines[2].find("commiter " == nullptr));
+    EXPECT_EQ(lines[0], "tree " + fakeTreeOid);
+    EXPECT_EQ(lines[1].rfind("author ", 0), 0u);
+    EXPECT_EQ(lines[2].rfind("committer ", 0), 0u);
     EXPECT_EQ(lines[3], "");
     EXPECT_EQ(lines[4], "Initial Commit");
 }
 
 TEST_F(CommitFormatTest, TreeLineContainsExactly40CharHex) {
     const Author author = makeAuthor();
-    const Commit commit(fakeTreeOid, "", author, "msg");
+    const Commit commit(fakeTreeOid, {}, author, "msg");
     auto  lines = splitLines(commit.getContent());
 
     ASSERT_GE(lines.size(), 1);
-    // "tree" + 40 hex chars = 45 chars
     std::string treeLine = lines[0];
     EXPECT_EQ(treeLine, "tree " + fakeTreeOid);
     EXPECT_EQ(treeLine.length(), 5 + 40);
@@ -101,7 +91,7 @@ TEST_F(CommitFormatTest, TreeLineContainsExactly40CharHex) {
 
 TEST_F(CommitFormatTest, AuthorAndCommitterSameWhenSingleAuthor) {
     const Author author = makeAuthor();
-    const Commit commit(fakeTreeOid, "", author, "msg");
+    const Commit commit(fakeTreeOid, {}, author, "msg");
     std::string content = commit.getContent();
 
     size_t authorPos    = content.find("author ");
@@ -118,7 +108,7 @@ TEST_F(CommitFormatTest, AuthorAndCommitterSameWhenSingleAuthor) {
 TEST_F(CommitFormatTest, SeperateAuthorAndCommitter) {
     const Author author("Writer", "writer@dev.com", fixedTime);
     const Author committer("Committer", "committer@dev.com", fixedTime + 100);
-    const Commit commit(fakeTreeOid, "", author, committer, "patched commit");
+    const Commit commit(fakeTreeOid, {}, author, committer, "patched commit");
     std::string content = commit.getContent();
 
     EXPECT_TRUE(content.find("author Writer <writer@dev.com>") != std::string::npos);
@@ -128,7 +118,7 @@ TEST_F(CommitFormatTest, SeperateAuthorAndCommitter) {
 TEST_F(CommitFormatTest, MultiLineMessage) {
     const Author author = makeAuthor();
     const std::string multiMsg = "First line\n\nLong Description\n more description";
-    const Commit commit(fakeTreeOid, "", author, multiMsg);
+    const Commit commit(fakeTreeOid, {}, author, multiMsg);
     std::string content = commit.getContent();
 
     EXPECT_TRUE(content.find("\n\n" + multiMsg + "\n") != std::string::npos);
@@ -136,7 +126,7 @@ TEST_F(CommitFormatTest, MultiLineMessage) {
 
 TEST_F(CommitFormatTest, EmptyMessageStillHasTrailingNewLine) {
     const Author author = makeAuthor();
-    const Commit commit(fakeTreeOid, "", author, "");
+    const Commit commit(fakeTreeOid, {}, author, "");
     const std::string content = commit.getContent();
 
     EXPECT_TRUE(content.back() == '\n');
@@ -144,7 +134,7 @@ TEST_F(CommitFormatTest, EmptyMessageStillHasTrailingNewLine) {
 
 TEST_F(CommitFormatTest, TypeIsCommit) {
     const Author author = makeAuthor();
-    const Commit commit(fakeTreeOid, "", author, "msg");
+    const Commit commit(fakeTreeOid, {}, author, "msg");
 
     EXPECT_EQ(commit.getType(), "commit");
 }
