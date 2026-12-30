@@ -39,6 +39,8 @@ add_library(gitty_core STATIC
         src/core/repository.cpp
         src/core/revision.cpp
         src/core/tree_reader.cpp
+        src/core/reflog.cpp
+        src/core/worktree_update.cpp
         src/commands/checkout_command.cpp
         src/commands/log_command.cpp
         src/commands/status_command.cpp
@@ -82,6 +84,7 @@ add_executable(gitty_tests
         tests/unit/config_test.cpp
         tests/unit/refs_test.cpp
         tests/unit/revision_test.cpp
+        tests/integration/checkout_test.cpp
 )
 target_link_libraries(gitty_tests
         gitty_core
