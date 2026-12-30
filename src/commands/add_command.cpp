@@ -11,7 +11,6 @@
 #include <vector>
 
 namespace {
-  constexpr int kFatalExitCode = 128;
 
   struct TrackedUpdate {
     std::string path;

@@ -17,6 +17,19 @@ namespace {
     return text.rfind(prefix, 0) == 0;
   }
 
+  CommandOption* findNumber(const OptionList& options) {
+    for (const auto& option : options) {
+      if (option->isNumber()) {
+        return option.get();
+      }
+    }
+    return nullptr;
+  }
+
+  bool isDigit(char c) {
+    return c >= '0' && c <= '9';
+  }
+
   CommandOption* findShort(const OptionList& options, char name) {
     for (const auto& option : options) {
       if (option->shortName() == name) {
@@ -113,6 +126,15 @@ namespace {
       ++index;
       return;
     }
+    if (option->valueIsOptional()) {
+      try {
+        option->applyWithoutValue();
+      } catch (const OptionError& error) {
+        throw OptionError(label + " " + error.what());
+      }
+      ++index;
+      return;
+    }
     if (index + 1 >= arguments.size()) {
       throw OptionError("option `" + option->longName() + "' requires a value");
     }
@@ -124,6 +146,17 @@ namespace {
     const std::string& cluster = arguments[index];
     for (size_t position = 1; position < cluster.size(); ++position) {
       char name = cluster[position];
+      if (isDigit(name)) {
+        if (CommandOption* number = findNumber(options)) {
+          size_t end = position;
+          while (end < cluster.size() && isDigit(cluster[end])) {
+            ++end;
+          }
+          applyValue(*number, cluster.substr(position, end - position), "switch `" + std::string(1, name) + "'");
+          position = end - 1;
+          continue;
+        }
+      }
       CommandOption* option = findShort(options, name);
       if (option == nullptr) {
         if (name == 'h') {
@@ -136,6 +169,19 @@ namespace {
         continue;
       }
       std::string label = std::string("switch `") + name + "'";
+      if (option->valueIsOptional()) {
+        if (position + 1 < cluster.size()) {
+          applyValue(*option, cluster.substr(position + 1), label);
+        } else {
+          try {
+            option->applyWithoutValue();
+          } catch (const OptionError& error) {
+            throw OptionError(label + " " + error.what());
+          }
+        }
+        ++index;
+        return;
+      }
       if (position + 1 < cluster.size()) {
         applyValue(*option, cluster.substr(position + 1), label);
         ++index;
@@ -153,6 +199,11 @@ namespace {
 
   void appendHelpLine(std::ostringstream& out, const CommandOption& option) {
     std::string left = "    ";
+    if (option.isNumber()) {
+      left += "-<n>";
+      out << left << std::string(kOptionColumnWidth - left.size() + kOptionGap, ' ') << option.getHelp() << "\n";
+      return;
+    }
     char shortName = option.shortName();
     std::string longName = option.longName();
     if (shortName != '\0') {
@@ -165,7 +216,11 @@ namespace {
       left += option.isNegatable() ? "--[no-]" + longName : "--" + longName;
     }
     if (option.takesValue() && !option.getValueName().empty()) {
-      left += " " + option.getValueName();
+      if (option.valueIsOptional()) {
+        left += longName.empty() ? "[" + option.getValueName() + "]" : "[=" + option.getValueName() + "]";
+      } else {
+        left += " " + option.getValueName();
+      }
     }
 
     out << left;
@@ -185,6 +240,10 @@ OptionError::OptionError(const std::string& message) : std::runtime_error(messag
 CommandOption::CommandOption(const std::string& shortF, const std::string& longF, const std::string& help,
                              const std::string& valueName)
   : shortFlag(shortF), longFlag(longF), helpText(help), valueName(valueName) {}
+
+void CommandOption::applyWithoutValue() {
+  throw OptionError("requires a value");
+}
 
 void CommandOption::negate() {
   throw OptionError("option `no-" + longName() + "' isn't available");
@@ -274,13 +333,68 @@ bool MultiStringOption::isSet() const {
   return !values->empty();
 }
 
+OptionalStringOption::OptionalStringOption(const std::string& shortF, const std::string& longF, std::string* val,
+                                           const std::string& implicit, const std::string& help,
+                                           const std::string& valueName)
+  : StringOption(shortF, longF, val, help, valueName), implicitValue(implicit) {}
+
+void OptionalStringOption::applyWithoutValue() {
+  apply(implicitValue);
+}
+
+CallbackOption::CallbackOption(const std::string& shortF, const std::string& longF, const std::string& help,
+                               ArgumentMode mode, Handler handler, NegateHandler negateHandler,
+                               const std::string& valueName)
+  : CommandOption(shortF, longF, help, mode == ArgumentMode::None ? "" : valueName), mode(mode),
+    handler(std::move(handler)), negateHandler(std::move(negateHandler)), wasSet(false) {}
+
+void CallbackOption::apply(const std::string& value) {
+  wasSet = true;
+  if (mode == ArgumentMode::None) {
+    handler(std::nullopt);
+  } else {
+    handler(value);
+  }
+}
+
+void CallbackOption::applyWithoutValue() {
+  if (mode == ArgumentMode::Required) {
+    CommandOption::applyWithoutValue();
+  }
+  wasSet = true;
+  handler(std::nullopt);
+}
+
+void CallbackOption::negate() {
+  if (!negateHandler) {
+    CommandOption::negate();
+  }
+  wasSet = true;
+  negateHandler();
+}
+
+NumberOption::NumberOption(const std::string& help, std::function<void(const std::string&)> handler)
+  : CommandOption("", "", help), handler(std::move(handler)), wasSet(false) {}
+
+void NumberOption::apply(const std::string& value) {
+  wasSet = true;
+  handler(value);
+}
+
 std::vector<std::string> parseOptions(const OptionList& options, const std::vector<std::string>& arguments,
                                       bool stopAtNonOption) {
-  std::vector<std::string> positional;
+  return parseArguments(options, arguments, stopAtNonOption).positional;
+}
+
+ParsedArguments parseArguments(const OptionList& options, const std::vector<std::string>& arguments,
+                               bool stopAtNonOption) {
+  ParsedArguments parsed;
+  std::vector<std::string>& positional = parsed.positional;
   size_t index = 0;
   while (index < arguments.size()) {
     const std::string& argument = arguments[index];
     if (argument == "--") {
+      parsed.separatorIndex = positional.size();
       positional.insert(positional.end(), arguments.begin() + static_cast<long>(index) + 1, arguments.end());
       break;
     }
@@ -299,7 +413,7 @@ std::vector<std::string> parseOptions(const OptionList& options, const std::vect
       parseShortCluster(options, arguments, index);
     }
   }
-  return positional;
+  return parsed;
 }
 
 std::string formatUsage(const std::vector<std::string>& usageLines, const OptionList& options,

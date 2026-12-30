@@ -15,14 +15,10 @@ class StatusCommand : public Command {
 
   private:
     bool shortFormat;
-    bool porcelain;
-    bool porcelainV1;
     bool showBranch;
-    bool showIgnored;
-    bool untrackedNo;
-    bool untrackedNormal;
-    bool untrackedAll;
-    bool untrackedFilesAll;
+    std::string porcelainVersion;
+    std::string ignoredMode;
+    std::string untrackedMode;
 
     std::string displayPath(const std::string& path, const std::string& prefix, bool quoteSpaces) const;
 

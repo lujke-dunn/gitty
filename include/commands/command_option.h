@@ -1,6 +1,7 @@
 #ifndef COMMAND_OPTION_H
 #define COMMAND_OPTION_H
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -35,8 +36,11 @@ class CommandOption {
     virtual ~CommandOption() = default;
 
     virtual bool takesValue() const = 0;
+    virtual bool valueIsOptional() const { return false; }
+    virtual bool isNumber() const { return false; }
     virtual bool isNegatable() const { return false; }
     virtual void apply(const std::string& value) = 0;
+    virtual void applyWithoutValue();
     virtual void negate();
     virtual bool isSet() const = 0;
 
@@ -107,7 +111,68 @@ class MultiStringOption : public CommandOption {
     bool isSet() const override;
 };
 
+class OptionalStringOption : public StringOption {
+  private:
+    std::string implicitValue;
+
+  public:
+    OptionalStringOption(const std::string& shortF, const std::string& longF, std::string* val,
+                         const std::string& implicit, const std::string& help,
+                         const std::string& valueName = "<value>");
+
+    bool valueIsOptional() const override { return true; }
+    void applyWithoutValue() override;
+};
+
+enum class ArgumentMode { None, Required, Optional };
+
+class CallbackOption : public CommandOption {
+  public:
+    using Handler = std::function<void(const std::optional<std::string>&)>;
+    using NegateHandler = std::function<void()>;
+
+  private:
+    ArgumentMode mode;
+    Handler handler;
+    NegateHandler negateHandler;
+    bool wasSet;
+
+  public:
+    CallbackOption(const std::string& shortF, const std::string& longF, const std::string& help, ArgumentMode mode,
+                   Handler handler, NegateHandler negateHandler = nullptr, const std::string& valueName = "<value>");
+
+    bool takesValue() const override { return mode != ArgumentMode::None; }
+    bool valueIsOptional() const override { return mode == ArgumentMode::Optional; }
+    bool isNegatable() const override { return negateHandler != nullptr && !longName().empty(); }
+    void apply(const std::string& value) override;
+    void applyWithoutValue() override;
+    void negate() override;
+    bool isSet() const override { return wasSet; }
+};
+
+class NumberOption : public CommandOption {
+  private:
+    std::function<void(const std::string&)> handler;
+    bool wasSet;
+
+  public:
+    NumberOption(const std::string& help, std::function<void(const std::string&)> handler);
+
+    bool takesValue() const override { return true; }
+    bool isNumber() const override { return true; }
+    void apply(const std::string& value) override;
+    bool isSet() const override { return wasSet; }
+};
+
 using OptionList = std::vector<std::unique_ptr<CommandOption>>;
+
+struct ParsedArguments {
+  std::vector<std::string> positional;
+  std::optional<size_t> separatorIndex;
+};
+
+ParsedArguments parseArguments(const OptionList& options, const std::vector<std::string>& arguments,
+                               bool stopAtNonOption = false);
 
 std::vector<std::string> parseOptions(const OptionList& options, const std::vector<std::string>& arguments,
                                       bool stopAtNonOption = false);

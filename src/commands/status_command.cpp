@@ -80,21 +80,15 @@ namespace {
 }
 
 StatusCommand::StatusCommand()
-  : shortFormat(false), porcelain(false), porcelainV1(false), showBranch(false), showIgnored(false),
-    untrackedNo(false), untrackedNormal(false), untrackedAll(false),
-    untrackedFilesAll(false) {
-  addOption(std::make_unique<BoolOption>("-s", "--short", &shortFormat, "Give the output in the short-format"));
-  addOption(std::make_unique<BoolOption>("", "--porcelain", &porcelain, "Give the output in a stable format"));
-  addOption(std::make_unique<BoolOption>("", "--porcelain=v1", &porcelainV1, "Give the output in porcelain v1"));
-  addOption(std::make_unique<BoolOption>("-b", "--branch", &showBranch, "Show the branch in short-format"));
-  addOption(std::make_unique<BoolOption>("", "--ignored", &showIgnored, "Show ignored files as well"));
-  addOption(std::make_unique<BoolOption>("-uno", "--untracked-files=no", &untrackedNo, "Show no untracked files"));
-  addOption(std::make_unique<BoolOption>("-unormal", "--untracked-files=normal", &untrackedNormal,
-                                         "Show untracked files and directories"));
-  addOption(std::make_unique<BoolOption>("-uall", "--untracked-files=all", &untrackedAll,
-                                         "Show individual files in untracked directories"));
-  addOption(std::make_unique<BoolOption>("-u", "--untracked-files", &untrackedFilesAll,
-                                         "Show individual files in untracked directories"));
+  : shortFormat(false), showBranch(false) {
+  addOption(std::make_unique<BoolOption>("-s", "--short", &shortFormat, "show status concisely"));
+  addOption(std::make_unique<BoolOption>("-b", "--branch", &showBranch, "show branch information"));
+  addOption(std::make_unique<OptionalStringOption>("", "--porcelain", &porcelainVersion, "v1",
+                                                   "machine-readable output", "<version>"));
+  addOption(std::make_unique<OptionalStringOption>("", "--ignored", &ignoredMode, "traditional",
+                                                   "show ignored files", "<mode>"));
+  addOption(std::make_unique<OptionalStringOption>("-u", "--untracked-files", &untrackedMode, "all",
+                                                   "show untracked files, optional modes: all, normal, no", "<mode>"));
 }
 
 std::string StatusCommand::displayPath(const std::string& path, const std::string& prefix, bool quoteSpaces) const {
@@ -102,12 +96,23 @@ std::string StatusCommand::displayPath(const std::string& path, const std::strin
 }
 
 int StatusCommand::execute() {
-  bool machine = porcelain || porcelainV1;
+  if (!porcelainVersion.empty() && porcelainVersion != "v1") {
+    throw std::runtime_error("unsupported porcelain version '" + porcelainVersion + "'");
+  }
+  bool machine = !porcelainVersion.empty();
   bool compact = shortFormat || machine;
   UntrackedMode mode = UntrackedMode::Normal;
-  if (untrackedNo) mode = UntrackedMode::No;
-  if (untrackedAll || untrackedFilesAll) mode = UntrackedMode::All;
-  if (untrackedNormal) mode = UntrackedMode::Normal;
+  if (untrackedMode == "no") {
+    mode = UntrackedMode::No;
+  } else if (untrackedMode == "all") {
+    mode = UntrackedMode::All;
+  } else if (!untrackedMode.empty() && untrackedMode != "normal") {
+    throw std::runtime_error("Invalid untracked files mode '" + untrackedMode + "'");
+  }
+  if (!ignoredMode.empty() && ignoredMode != "traditional" && ignoredMode != "matching" && ignoredMode != "no") {
+    throw std::runtime_error("Invalid ignored mode '" + ignoredMode + "'");
+  }
+  bool showIgnored = !ignoredMode.empty() && ignoredMode != "no";
 
   std::string prefix = machine ? "" : toRepoRelative(".");
   std::vector<std::string> items;

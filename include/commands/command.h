@@ -51,6 +51,7 @@ class Command {
   protected:
     OptionList options;
     std::vector<std::string> positionalArgs;
+    std::optional<size_t> separatorIndex;
     std::optional<CommandSpec> spec;
 
     std::optional<Repository> repository;
@@ -74,6 +75,9 @@ class Command {
     [[noreturn]] void usageError(const std::string& message = "") const;
 
     virtual bool stopsAtFirstPositional() const { return false; }
+    bool sawSeparator() const { return separatorIndex.has_value(); }
+    std::vector<std::string> argumentsBeforeSeparator() const;
+    std::vector<std::string> argumentsAfterSeparator() const;
 
   public:
     Command() = default;

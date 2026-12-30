@@ -76,7 +76,21 @@ std::vector<std::string> Command::parseSubcommandOptions(const OptionList& subOp
 
 void Command::parseArgs(int argc, char* argv[]) {
   std::vector<std::string> arguments(argv + 1, argv + argc);
-  positionalArgs = parseOptions(options, arguments, stopsAtFirstPositional());
+  ParsedArguments parsed = parseArguments(options, arguments, stopsAtFirstPositional());
+  positionalArgs = std::move(parsed.positional);
+  separatorIndex = parsed.separatorIndex;
+}
+
+std::vector<std::string> Command::argumentsBeforeSeparator() const {
+  size_t end = separatorIndex.value_or(positionalArgs.size());
+  return std::vector<std::string>(positionalArgs.begin(), positionalArgs.begin() + static_cast<long>(end));
+}
+
+std::vector<std::string> Command::argumentsAfterSeparator() const {
+  if (!separatorIndex) {
+    return {};
+  }
+  return std::vector<std::string>(positionalArgs.begin() + static_cast<long>(*separatorIndex), positionalArgs.end());
 }
 
 int Command::run(int argc, char* argv[]) {
