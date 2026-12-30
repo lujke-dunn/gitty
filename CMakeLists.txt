@@ -54,6 +54,7 @@ add_library(gitty_core STATIC
         src/commands/log_command.cpp
         src/commands/status_command.cpp
         src/commands/diff_command.cpp
+        src/core/diff.cpp
 )
 target_include_directories(gitty_core PUBLIC include)
 target_compile_definitions(gitty_core PRIVATE GITTY_VERSION="${PROJECT_VERSION}")
@@ -108,6 +109,8 @@ add_executable(gitty_tests
         tests/integration/commit_workflow_test.cpp
         tests/integration/branch_command_test.cpp
         tests/integration/checkout_test.cpp
+        tests/unit/diff_test.cpp
+        tests/integration/diff_command_test.cpp
 )
 target_link_libraries(gitty_tests
         gitty_core
