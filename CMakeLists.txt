@@ -85,6 +85,12 @@ add_executable(gitty_tests
         tests/unit/config_test.cpp
         tests/unit/refs_test.cpp
         tests/unit/revision_test.cpp
+        tests/unit/remote_test.cpp
+        tests/helpers/cli_helper.cpp
+        tests/integration/cli_test.cpp
+        tests/integration/config_command_test.cpp
+        tests/integration/init_cli_test.cpp
+        tests/integration/remote_command_test.cpp
 )
 target_link_libraries(gitty_tests
         gitty_core
