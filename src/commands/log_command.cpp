@@ -5,6 +5,7 @@
 #include "core/revision.h"
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 
@@ -93,125 +94,95 @@ namespace {
   };
 }
 
-LogCommand::LogCommand() {}
-
-void LogCommand::parseArgs(int argc, char* argv[]) {
-  arguments.assign(argv + 1, argv + argc);
-  for (size_t index = 0; index < arguments.size(); ++index) {
-    const std::string& argument = arguments[index];
-    if (sawDoubleDash) {
-      pathArguments.push_back(argument);
-      continue;
-    }
-    if (argument == "--") {
-      sawDoubleDash = true;
-      continue;
-    }
-    if (argument.size() > 1 && argument[0] == '-') {
-      parseOption(argument, index);
-      continue;
-    }
-    revisionArguments.push_back(argument);
-  }
+void LogCommand::addFlag(const std::string& shortFlag, const std::string& longFlag, const std::string& help,
+                         std::function<void()> enable, std::function<void()> disable) {
+  addOption(std::make_unique<CallbackOption>(
+      shortFlag, longFlag, help, ArgumentMode::None, [enable](const std::optional<std::string>&) { enable(); },
+      std::move(disable)));
 }
 
-std::string LogCommand::requireValue(const std::string& name, const std::string& argument, size_t& index) {
-  if (argument.size() > name.size() && argument[name.size()] == '=') return argument.substr(name.size() + 1);
-  if (index + 1 >= arguments.size()) throw std::runtime_error("option '" + name.substr(2) + "' requires a value");
-  return arguments[++index];
+void LogCommand::addValue(const std::string& shortFlag, const std::string& longFlag, const std::string& help,
+                          std::function<void(const std::string&)> handler, const std::string& valueName) {
+  addOption(std::make_unique<CallbackOption>(
+      shortFlag, longFlag, help, ArgumentMode::Required,
+      [handler](const std::optional<std::string>& value) { handler(value.value_or("")); }, nullptr, valueName));
 }
 
-void LogCommand::parseOption(const std::string& argument, size_t& index) {
-  auto is = [&](const std::string& name) {
-    return argument == name || startsWith(argument, name + "=");
-  };
-
-  if (argument.size() > 1 && argument[0] == '-' && std::isdigit(static_cast<unsigned char>(argument[1]))) {
-    walkOptions.maxCount = parseLimit(argument.substr(1));
-  } else if (argument == "-n") {
-    if (index + 1 >= arguments.size()) throw std::runtime_error("switch `n' requires a value");
-    walkOptions.maxCount = parseLimit(arguments[++index]);
-  } else if (startsWith(argument, "-n")) {
-    walkOptions.maxCount = parseLimit(argument.substr(2));
-  } else if (is("--max-count")) {
-    walkOptions.maxCount = parseLimit(requireValue("--max-count", argument, index));
-  } else if (is("--skip")) {
-    walkOptions.skip = parseCount(requireValue("--skip", argument, index));
-  } else if (argument == "--oneline") {
+LogCommand::LogCommand() {
+  auto& walk = walkOptions;
+  addOption(std::make_unique<NumberOption>("limit the number of commits to output",
+                                           [&walk](const std::string& value) { walk.maxCount = parseLimit(value); }));
+  addValue("-n", "--max-count", "limit the number of commits to output",
+           [&walk](const std::string& value) { walk.maxCount = parseLimit(value); }, "<number>");
+  addValue("", "--skip", "skip number commits before starting to show the commit output",
+           [&walk](const std::string& value) { walk.skip = parseCount(value); }, "<number>");
+  addFlag("", "--oneline", "shorthand for --pretty=oneline --abbrev-commit", [this] {
     oneline = true;
     prettySpec = "oneline";
     abbrevCommit = true;
-  } else if (argument == "--pretty") {
-    prettySpec = "medium";
-  } else if (startsWith(argument, "--pretty=")) {
-    prettySpec = argument.substr(9);
-  } else if (is("--format")) {
-    prettySpec = requireValue("--format", argument, index);
-  } else if (argument == "--abbrev-commit") {
-    abbrevCommit = true;
-  } else if (argument == "--no-abbrev-commit") {
-    abbrevCommit = false;
-  } else if (is("--date")) {
-    dateSpec = requireValue("--date", argument, index);
-  } else if (argument == "--decorate") {
-    decorateSpec = "short";
-  } else if (startsWith(argument, "--decorate=")) {
-    decorateSpec = argument.substr(11);
-  } else if (argument == "--no-decorate") {
-    decorateSpec = "no";
-  } else if (argument == "--graph") {
-    graph = true;
-  } else if (argument == "--topo-order") {
-    walkOptions.sort = RevSort::Topo;
-  } else if (argument == "--date-order") {
-    walkOptions.sort = RevSort::Date;
-  } else if (argument == "--reverse") {
-    walkOptions.reverse = true;
-  } else if (argument == "--first-parent") {
-    walkOptions.firstParent = true;
-  } else if (argument == "--all") {
-    all = true;
-  } else if (is("--author")) {
-    walkOptions.authorPatterns.push_back(requireValue("--author", argument, index));
-  } else if (is("--committer")) {
-    walkOptions.committerPatterns.push_back(requireValue("--committer", argument, index));
-  } else if (is("--grep")) {
-    walkOptions.grepPatterns.push_back(requireValue("--grep", argument, index));
-  } else if (argument == "-i" || argument == "--regexp-ignore-case") {
-    walkOptions.ignoreCase = true;
-  } else if (argument == "-E" || argument == "--extended-regexp") {
-    walkOptions.extendedRegexp = true;
-  } else if (argument == "-F" || argument == "--fixed-strings") {
-    walkOptions.fixedStrings = true;
-  } else if (argument == "--all-match") {
-    walkOptions.allMatch = true;
-  } else if (argument == "--invert-grep") {
-    walkOptions.invertGrep = true;
-  } else if (is("--since") || is("--after")) {
-    sinceSpec = requireValue(is("--since") ? "--since" : "--after", argument, index);
-  } else if (is("--until") || is("--before")) {
-    untilSpec = requireValue(is("--until") ? "--until" : "--before", argument, index);
-  } else if (argument == "--merges") {
-    walkOptions.minParents = 2;
-  } else if (argument == "--no-merges") {
-    walkOptions.maxParents = 1;
-  } else if (is("--min-parents")) {
-    walkOptions.minParents = parseCount(requireValue("--min-parents", argument, index));
-  } else if (is("--max-parents")) {
-    walkOptions.maxParents = parseLimit(requireValue("--max-parents", argument, index));
-  } else if (argument == "--color") {
-    colorWhen = ColorWhen::Always;
-  } else if (startsWith(argument, "--color=")) {
-    auto when = parseColorWhen(argument.substr(8));
-    if (!when) throw std::runtime_error("invalid color value: " + argument.substr(8));
-    colorWhen = when;
-  } else if (argument == "--no-color") {
-    colorWhen = ColorWhen::Never;
-  } else if (argument == "--no-pager" || argument == "-P") {
-    noPager = true;
-  } else {
-    throw std::runtime_error("unrecognized argument: " + argument);
-  }
+  });
+  addOption(std::make_unique<CallbackOption>(
+      "", "--pretty", "pretty-print the contents of the commit logs", ArgumentMode::Optional,
+      [this](const std::optional<std::string>& value) { prettySpec = value.value_or("medium"); }, nullptr,
+      "<format>"));
+  addValue("", "--format", "pretty-print the contents of the commit logs in a given format",
+           [this](const std::string& value) { prettySpec = value; }, "<format>");
+  addFlag("", "--abbrev-commit", "show a prefix that names the object uniquely", [this] { abbrevCommit = true; },
+          [this] { abbrevCommit = false; });
+  addValue("", "--date", "date format", [this](const std::string& value) { dateSpec = value; }, "<format>");
+  addOption(std::make_unique<CallbackOption>(
+      "", "--decorate", "print out ref names of any commits that are shown", ArgumentMode::Optional,
+      [this](const std::optional<std::string>& value) { decorateSpec = value.value_or("short"); },
+      [this] { decorateSpec = "no"; }, "<style>"));
+  addFlag("", "--graph", "draw a text-based graphical representation of the commit history", [this] { graph = true; });
+  addFlag("", "--topo-order", "show no parents before all of its children are shown",
+          [&walk] { walk.sort = RevSort::Topo; });
+  addFlag("", "--date-order", "show no parents before all of its children, in commit timestamp order",
+          [&walk] { walk.sort = RevSort::Date; });
+  addFlag("", "--reverse", "output the commits in reverse order", [&walk] { walk.reverse = true; });
+  addFlag("", "--first-parent", "follow only the first parent commit upon seeing a merge commit",
+          [&walk] { walk.firstParent = true; });
+  addFlag("", "--all", "pretend as if all the refs are listed on the command line", [this] { all = true; });
+  addValue("", "--author", "limit to commits with author matching the pattern",
+           [&walk](const std::string& value) { walk.authorPatterns.push_back(value); }, "<pattern>");
+  addValue("", "--committer", "limit to commits with committer matching the pattern",
+           [&walk](const std::string& value) { walk.committerPatterns.push_back(value); }, "<pattern>");
+  addValue("", "--grep", "limit to commits with a log message matching the pattern",
+           [&walk](const std::string& value) { walk.grepPatterns.push_back(value); }, "<pattern>");
+  addFlag("-i", "--regexp-ignore-case", "match the limiting patterns without regard to case",
+          [&walk] { walk.ignoreCase = true; });
+  addFlag("-E", "--extended-regexp", "consider the limiting patterns to be extended regular expressions",
+          [&walk] { walk.extendedRegexp = true; });
+  addFlag("-F", "--fixed-strings", "consider the limiting patterns to be fixed strings",
+          [&walk] { walk.fixedStrings = true; });
+  addFlag("-P", "--perl-regexp", "not supported by gitty", [] {
+    throw std::runtime_error("option '--perl-regexp' (-P) is not supported; use -E or -F instead");
+  });
+  addFlag("", "--all-match", "limit to commits that match all given --grep", [&walk] { walk.allMatch = true; });
+  addFlag("", "--invert-grep", "limit to commits whose message does not match --grep",
+          [&walk] { walk.invertGrep = true; });
+  addValue("", "--since", "show commits more recent than a specific date",
+           [this](const std::string& value) { sinceSpec = value; }, "<date>");
+  addValue("", "--after", "show commits more recent than a specific date",
+           [this](const std::string& value) { sinceSpec = value; }, "<date>");
+  addValue("", "--until", "show commits older than a specific date",
+           [this](const std::string& value) { untilSpec = value; }, "<date>");
+  addValue("", "--before", "show commits older than a specific date",
+           [this](const std::string& value) { untilSpec = value; }, "<date>");
+  addFlag("", "--merges", "print only merge commits", [&walk] { walk.minParents = 2; },
+          [&walk] { walk.maxParents = 1; });
+  addValue("", "--min-parents", "show only commits which have at least that many parent commits",
+           [&walk](const std::string& value) { walk.minParents = parseCount(value); }, "<number>");
+  addValue("", "--max-parents", "show only commits which have at most that many parent commits",
+           [&walk](const std::string& value) { walk.maxParents = parseLimit(value); }, "<number>");
+  addOption(std::make_unique<CallbackOption>(
+      "", "--color", "show colored output", ArgumentMode::Optional,
+      [this](const std::optional<std::string>& value) {
+        auto when = parseColorWhen(value.value_or("always"));
+        if (!when) throw std::runtime_error("invalid color value: " + *value);
+        colorWhen = when;
+      },
+      [this] { colorWhen = ColorWhen::Never; }, "<when>"));
 }
 
 void LogCommand::resolveRevisionsAndPaths(const RevisionResolver& resolver, const Database& database) {
@@ -258,6 +229,9 @@ std::optional<bool> LogCommand::decorationMode(bool& fullNames) const {
 }
 
 int LogCommand::execute() {
+  revisionArguments = argumentsBeforeSeparator();
+  pathArguments = argumentsAfterSeparator();
+  sawDoubleDash = sawSeparator();
   Database database(dbPath);
   RevisionResolver resolver(gitPath);
   Refs refs(gitPath);
@@ -314,8 +288,7 @@ int LogCommand::execute() {
     if (walkOptions.sort == RevSort::Default) walkOptions.sort = RevSort::Topo;
   }
 
-  Pager pager;
-  Pager::startForCommand(pager, config.get(), "log", noPager);
+  setupPager("log");
 
   pretty.color = OutputSettings::useColor(config.get(), "diff", colorWhen);
   bool fullNames = false;
@@ -376,6 +349,5 @@ int LogCommand::execute() {
     std::cout << out;
   }
   std::cout.flush();
-  pager.finish();
   return 0;
 }

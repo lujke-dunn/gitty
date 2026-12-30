@@ -14,7 +14,6 @@
 
 class DiffCommand : public Command {
   public:
-    enum class ColorMode { Auto, Always, Never };
     enum class OutputFormat { Patch, Stat, NumStat, ShortStat, NameOnly, NameStatus, Quiet };
 
     struct Side {
@@ -48,7 +47,7 @@ class DiffCommand : public Command {
     bool cached = false;
     bool exitCode = false;
     bool detectRenames = true;
-    ColorMode colorMode = ColorMode::Auto;
+    std::optional<ColorWhen> colorWhen;
     OutputFormat format = OutputFormat::Patch;
     diff::DiffOptions diffOptions;
     std::vector<std::string> revisionArgs;
@@ -84,8 +83,6 @@ class DiffCommand : public Command {
     void writeNumStat(std::ostream& out, const std::vector<FilePair>& pairs) const;
     void writeNames(std::ostream& out, const std::vector<FilePair>& pairs, bool withStatus) const;
 
-    bool resolveColor() const;
-    std::string pagerCommand() const;
 
   public:
     DiffCommand();

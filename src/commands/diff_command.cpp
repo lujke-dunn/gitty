@@ -133,42 +133,7 @@ std::size_t parseContext(const std::string& value) {
   return static_cast<std::size_t>(std::stoul(value));
 }
 
-class PagerSession {
-  private:
-    FILE* pipe = nullptr;
-    int savedStdout = -1;
 
-  public:
-    explicit PagerSession(const std::string& command) {
-      if (command.empty() || command == "cat") {
-        return;
-      }
-      setenv("LESS", "FRX", 0);
-      setenv("LV", "-c", 0);
-      std::cout.flush();
-      std::fflush(stdout);
-      pipe = popen(command.c_str(), "w");
-      if (!pipe) {
-        return;
-      }
-      savedStdout = dup(STDOUT_FILENO);
-      dup2(fileno(pipe), STDOUT_FILENO);
-    }
-
-    ~PagerSession() {
-      if (!pipe) {
-        return;
-      }
-      std::cout.flush();
-      std::fflush(stdout);
-      dup2(savedStdout, STDOUT_FILENO);
-      close(savedStdout);
-      pclose(pipe);
-    }
-
-    PagerSession(const PagerSession&) = delete;
-    PagerSession& operator=(const PagerSession&) = delete;
-};
 
 }
 
@@ -209,18 +174,13 @@ DiffCommand::DiffCommand() {
   addOption(std::make_unique<CallbackOption>(
       "", "--color", "show colored diff", ArgumentMode::Optional,
       [this](const std::optional<std::string>& value) {
-        std::string when = toLower(value.value_or("always"));
-        if (when == "always" || when == "true" || when == "yes" || when == "on") {
-          colorMode = ColorMode::Always;
-        } else if (when == "never" || when == "false" || when == "no" || when == "off") {
-          colorMode = ColorMode::Never;
-        } else if (when == "auto") {
-          colorMode = ColorMode::Auto;
-        } else {
+        auto when = parseColorWhen(value.value_or("always"));
+        if (!when) {
           throw std::runtime_error("invalid color value: " + *value);
         }
+        colorWhen = when;
       },
-      [this] { colorMode = ColorMode::Never; }, "<when>"));
+      [this] { colorWhen = ColorWhen::Never; }, "<when>"));
   addOption(std::make_unique<CallbackOption>("-M", "--find-renames", "detect renames", ArgumentMode::Optional,
                                              [this](const std::optional<std::string>&) { detectRenames = true; },
                                              nullptr, "<n>"));
@@ -1017,58 +977,6 @@ void DiffCommand::writeNames(std::ostream& out, const std::vector<FilePair>& pai
   }
 }
 
-bool DiffCommand::resolveColor() const {
-  ColorMode mode = colorMode;
-  if (mode == ColorMode::Auto && config) {
-    auto configured = config->get("color.diff");
-    if (!configured) {
-      configured = config->get("color.ui");
-    }
-    if (configured) {
-      std::string value = toLower(*configured);
-      if (value == "always") {
-        mode = ColorMode::Always;
-      } else if (value == "false" || value == "never" || value == "no" || value == "off" || value == "0") {
-        mode = ColorMode::Never;
-      }
-    }
-  }
-  if (mode == ColorMode::Auto) {
-    const char* term = std::getenv("TERM");
-    return isatty(STDOUT_FILENO) && !(term && std::string(term) == "dumb");
-  }
-  return mode == ColorMode::Always;
-}
-
-std::string DiffCommand::pagerCommand() const {
-  if (!isatty(STDOUT_FILENO)) {
-    return {};
-  }
-  if (config) {
-    if (auto enabled = config->get("pager.diff")) {
-      std::string value = toLower(*enabled);
-      if (value == "false" || value == "no" || value == "off" || value == "0") {
-        return {};
-      }
-      if (value != "true" && value != "yes" && value != "on" && value != "1") {
-        return *enabled;
-      }
-    }
-  }
-  if (const char* gitPager = std::getenv("GIT_PAGER")) {
-    return gitPager;
-  }
-  if (config) {
-    if (auto corePager = config->get("core.pager")) {
-      return *corePager;
-    }
-  }
-  if (const char* pager = std::getenv("PAGER")) {
-    return pager;
-  }
-  return "less";
-}
-
 int DiffCommand::execute() {
   revisionArgs = argumentsBeforeSeparator();
   pathArgs = argumentsAfterSeparator();
@@ -1080,7 +988,7 @@ int DiffCommand::execute() {
     return pairs.empty() ? 0 : 1;
   }
 
-  useColor = resolveColor();
+  useColor = OutputSettings::useColor(config.get(), "diff", colorWhen);
   std::ostringstream out;
   switch (format) {
     case OutputFormat::Patch:
@@ -1109,11 +1017,7 @@ int DiffCommand::execute() {
 
   std::string text = out.str();
   if (!text.empty()) {
-    std::optional<PagerSession> pager;
-    std::string pagerToUse = pagerCommand();
-    if (!pagerToUse.empty()) {
-      pager.emplace(pagerToUse);
-    }
+    setupPager("diff");
     std::cout << text;
     std::cout.flush();
   }

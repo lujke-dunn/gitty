@@ -98,7 +98,7 @@ namespace {
 
     LongMatch match = findLong(options, body);
     if (match.option == nullptr) {
-      throw OptionError("unknown option `" + body + "'");
+      throw UnknownOptionError("unknown option `" + body + "'", arguments[index]);
     }
     CommandOption* option = match.option;
 
@@ -162,7 +162,7 @@ namespace {
         if (name == 'h') {
           throw HelpRequested(false);
         }
-        throw OptionError(std::string("unknown switch `") + name + "'");
+        throw UnknownOptionError(std::string("unknown switch `") + name + "'", cluster);
       }
       if (!option->takesValue()) {
         option->apply("");
@@ -236,6 +236,9 @@ namespace {
 }
 
 OptionError::OptionError(const std::string& message) : std::runtime_error(message) {}
+
+UnknownOptionError::UnknownOptionError(const std::string& message, const std::string& argument)
+  : OptionError(message), argument(argument) {}
 
 CommandOption::CommandOption(const std::string& shortF, const std::string& longF, const std::string& help,
                              const std::string& valueName)

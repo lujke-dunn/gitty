@@ -13,6 +13,15 @@ class OptionError : public std::runtime_error {
     explicit OptionError(const std::string& message);
 };
 
+class UnknownOptionError : public OptionError {
+  private:
+    std::string argument;
+
+  public:
+    UnknownOptionError(const std::string& message, const std::string& argument);
+    const std::string& getArgument() const { return argument; }
+};
+
 class HelpRequested : public std::exception {
   private:
     bool full;

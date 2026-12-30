@@ -45,6 +45,20 @@ std::string Command::toRepoRelative(const std::string& userPath) const {
   return repository->toRepoRelative(userPath);
 }
 
+void Command::setupPager(const std::string& commandName) {
+  if (globalOptions().noPager || pager.active()) {
+    return;
+  }
+  Pager::startForCommand(pager, config.get(), commandName, false);
+}
+
+std::optional<std::string> Command::configuredPager() const {
+  if (!config || !spec) {
+    return std::nullopt;
+  }
+  return config->get("pager." + spec->name);
+}
+
 std::string Command::usage() const {
   if (spec) {
     return formatUsage(spec->usage, options);
@@ -97,6 +111,11 @@ int Command::run(int argc, char* argv[]) {
   try {
     try {
       parseArgs(argc, argv);
+    } catch (const UnknownOptionError& error) {
+      if (unknownOptionIsFatal()) {
+        throw std::runtime_error("unrecognized argument: " + error.getArgument());
+      }
+      usageError(error.what());
     } catch (const OptionError& error) {
       usageError(error.what());
     } catch (const HelpRequested& help) {
@@ -106,7 +125,16 @@ int Command::run(int argc, char* argv[]) {
     if (requiresRepository()) {
       openRepository();
     }
-    return execute();
+    if (!globalOptions().noPager && spec) {
+      std::optional<std::string> configured = configuredPager();
+      bool configuredOn = configured && parseColorWhen(*configured) != ColorWhen::Never;
+      if (globalOptions().paginate || configuredOn) {
+        setupPager(spec->name);
+      }
+    }
+    int status = execute();
+    pager.finish();
+    return status;
   } catch (const UsageError& error) {
     std::string message = error.what();
     if (!message.empty()) {

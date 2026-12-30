@@ -3,6 +3,7 @@
 
 #include "command_option.h"
 #include "../core/config.h"
+#include "../core/output.h"
 #include "../core/repository.h"
 #include <filesystem>
 #include <memory>
@@ -60,6 +61,7 @@ class Command {
     fs::path dbPath;
 
     std::unique_ptr<Config> config;
+    Pager pager;
 
     void addOption(std::unique_ptr<CommandOption> option);
     std::string getConfigValue(const std::string& section, const std::string& key, const std::string& defaultValue = "");
@@ -67,6 +69,8 @@ class Command {
     void openRepository();
     std::string toRepoRelative(const std::string& userPath) const;
     bool pagerDisabled() const { return globalOptions().noPager; }
+    void setupPager(const std::string& commandName);
+    std::optional<std::string> configuredPager() const;
 
     std::vector<std::string> parseSubcommandOptions(const OptionList& subOptions,
                                                     const std::vector<std::string>& arguments,
@@ -75,6 +79,7 @@ class Command {
     [[noreturn]] void usageError(const std::string& message = "") const;
 
     virtual bool stopsAtFirstPositional() const { return false; }
+    virtual bool unknownOptionIsFatal() const { return false; }
     bool sawSeparator() const { return separatorIndex.has_value(); }
     std::vector<std::string> argumentsBeforeSeparator() const;
     std::vector<std::string> argumentsAfterSeparator() const;
