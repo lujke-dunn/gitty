@@ -368,6 +368,9 @@ std::optional<std::string> PushCommand::leaseExpectation(const std::string& remo
     if (it->expected->empty()) {
       return std::string(protocol::kZeroOid);
     }
+    if (it->expected->size() == 40 && it->expected->find_first_not_of("0123456789abcdef") == std::string::npos) {
+      return *it->expected;
+    }
     try {
       return RevisionResolver(gitPath).resolve(*it->expected);
     } catch (const std::exception&) {

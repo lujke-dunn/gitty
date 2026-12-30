@@ -112,6 +112,7 @@ add_executable(gitty_tests
         tests/unit/remote_test.cpp
         tests/helpers/cli_helper.cpp
         tests/integration/cli_test.cpp
+        tests/integration/option_forms_test.cpp
         tests/integration/config_command_test.cpp
         tests/integration/init_cli_test.cpp
         tests/integration/remote_command_test.cpp
