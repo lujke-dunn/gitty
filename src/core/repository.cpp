@@ -105,7 +105,24 @@ Repository Repository::discoverOrThrow(const fs::path& startDirectory) {
 }
 
 Repository Repository::discoverFromCwd() {
-  return discoverOrThrow(fs::current_path());
+  const char* gitDirOverride = std::getenv("GIT_DIR");
+  const char* workTreeOverride = std::getenv("GIT_WORK_TREE");
+  bool hasWorkTreeOverride = workTreeOverride != nullptr && *workTreeOverride != '\0';
+
+  if (gitDirOverride != nullptr && *gitDirOverride != '\0') {
+    fs::path gitDir = canonicalOrSelf(fs::absolute(gitDirOverride));
+    if (!isGitDirectory(gitDir)) {
+      throw std::runtime_error("not a git repository: '" + std::string(gitDirOverride) + "'");
+    }
+    fs::path workTree = hasWorkTreeOverride ? fs::path(workTreeOverride) : fs::current_path();
+    return Repository(canonicalOrSelf(fs::absolute(workTree)), gitDir);
+  }
+
+  Repository repository = discoverOrThrow(fs::current_path());
+  if (hasWorkTreeOverride) {
+    repository.workTree = canonicalOrSelf(fs::absolute(workTreeOverride));
+  }
+  return repository;
 }
 
 std::string Repository::toRepoRelative(const std::string& userPath, const fs::path& cwd) const {
