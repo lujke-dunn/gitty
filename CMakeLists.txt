@@ -90,6 +90,7 @@ add_executable(gitty_tests
         tests/unit/refs_test.cpp
         tests/unit/revision_test.cpp
         tests/unit/protocol_test.cpp
+        tests/integration/push_test.cpp
 )
 target_link_libraries(gitty_tests
         gitty_core
@@ -97,6 +98,7 @@ target_link_libraries(gitty_tests
         OpenSSL::Crypto
 )
 target_include_directories(gitty_tests PRIVATE include tests/helpers)
+target_compile_definitions(gitty_tests PRIVATE GITTY_TEST_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/support")
 
 include(GoogleTest)
 gtest_discover_tests(gitty_tests)
