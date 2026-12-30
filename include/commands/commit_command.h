@@ -47,7 +47,8 @@ class CommitCommand : public Command {
     Author resolveAuthor(const Database& database, const std::optional<CommitData>& headCommit) const;
     void stageTrackedChanges(Database& database);
     std::string writeTree(Database& database, const Index& index) const;
-    void printSummary(const std::string& oid, bool root, const std::string& message, const Author& author,
+    void printSummary(const Database& database, const std::string& oid, const std::string& treeOid,
+                      const std::vector<std::string>& parents, const std::string& message, const Author& author,
                       const Identity& committer, bool showDate) const;
 
   public:

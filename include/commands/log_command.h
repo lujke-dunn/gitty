@@ -3,6 +3,7 @@
 
 #include "command.h"
 #include "core/date.h"
+#include "core/diff.h"
 #include "core/output.h"
 #include "core/pretty.h"
 #include "core/rev_walk.h"
@@ -27,6 +28,13 @@ class LogCommand : public Command {
     std::optional<ColorWhen> colorWhen;
     std::optional<std::string> sinceSpec;
     std::optional<std::string> untilSpec;
+    bool showPatch = false;
+    bool showStat = false;
+    bool showShortStat = false;
+    bool showNumStat = false;
+    bool showNameOnly = false;
+    bool showNameStatus = false;
+    diff::DiffOptions diffOptions;
 
     void addFlag(const std::string& shortFlag, const std::string& longFlag, const std::string& help,
                  std::function<void()> enable, std::function<void()> disable = nullptr);
@@ -34,6 +42,8 @@ class LogCommand : public Command {
                   std::function<void(const std::string&)> handler, const std::string& valueName);
     void resolveRevisionsAndPaths(const RevisionResolver& resolver, const Database& database);
     std::optional<bool> decorationMode(bool& fullNames) const;
+    bool diffRequested() const;
+    std::string commitDiff(const Database& database, const CommitData& commit, bool color) const;
 
   public:
     LogCommand();

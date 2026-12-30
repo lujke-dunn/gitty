@@ -255,3 +255,92 @@ TEST_F(LogCompatTest, UnknownRevisionErrorMatchesGit) {
     EXPECT_EQ(result.exitCode, exitCode);
     EXPECT_EQ(result.err, expected);
 }
+
+class LogDiffCompatTest : public LogCompatTest {
+protected:
+    void write(const std::string& path, const std::string& content) {
+        repo->writeFile(path, content);
+    }
+
+    void commitAll(const std::string& message) {
+        tick();
+        git("add -A");
+        git("commit -q --allow-empty -m " + message);
+    }
+
+    void buildChangeHistory() {
+        write("a.txt", "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n");
+        write("dir/b.txt", "b\n");
+        commitAll("first");
+        write("a.txt", "one\nTWO\nthree\nfour\nfive\nsix\nseven\nEIGHT\nnine\n");
+        write("c.txt", "new\n");
+        fs::permissions(fs::path(repo->getPath()) / "dir" / "b.txt", fs::perms::owner_exec,
+                        fs::perm_options::add);
+        commitAll("second");
+        git("checkout -q -b topic");
+        git("mv c.txt moved.txt");
+        write("bin.dat", std::string("\0\1\2", 3));
+        write("nonl.txt", "x");
+        commitAll("topic-work");
+        git("checkout -q main");
+        git("rm -q dir/b.txt");
+        commitAll("remove");
+        merge("topic");
+        commitAll("empty");
+    }
+};
+
+TEST_F(LogDiffCompatTest, StatFormatsMatchGit) {
+    buildChangeHistory();
+    expectSameAsGit("--stat");
+    expectSameAsGit("--shortstat");
+    expectSameAsGit("--numstat");
+    expectSameAsGit("--oneline --stat");
+    expectSameAsGit("--format=%h --stat");
+    expectSameAsGit("--format=tformat:%s --shortstat");
+    expectSameAsGit("--format=format:%s --shortstat");
+}
+
+TEST_F(LogDiffCompatTest, NameFormatsMatchGit) {
+    buildChangeHistory();
+    expectSameAsGit("--name-only");
+    expectSameAsGit("--name-status");
+    expectSameAsGit("--oneline --name-status");
+    expectSameAsGit("--name-only --oneline -- dir");
+}
+
+TEST_F(LogDiffCompatTest, PatchOutputMatchesGit) {
+    buildChangeHistory();
+    expectSameAsGit("-p");
+    expectSameAsGit("--patch --reverse");
+    expectSameAsGit("--stat -p");
+    expectSameAsGit("-U1 -n 3");
+    expectSameAsGit("--unified=0 -2");
+    expectSameAsGit("--first-parent -p");
+    expectSameAsGit("-p -- a.txt");
+}
+
+TEST_F(LogDiffCompatTest, GraphWithDiffOutputMatchesGit) {
+    buildChangeHistory();
+    expectSameAsGit("--graph --stat");
+    expectSameAsGit("--graph --oneline --name-status");
+    expectSameAsGit("--graph -p");
+}
+
+TEST_F(LogCompatTest, PerlRegexpIsRejected) {
+    commitFile("a.txt", "first");
+    Result result = gitty("-P --grep=first");
+    EXPECT_EQ(result.exitCode, 128);
+    EXPECT_NE(result.err.find("fatal: "), std::string::npos);
+    EXPECT_NE(result.err.find("not supported"), std::string::npos);
+    EXPECT_EQ(result.out, "");
+}
+
+TEST_F(LogCompatTest, UnknownOptionIsFatalLikeGit) {
+    commitFile("a.txt", "first");
+    int exitCode = 0;
+    std::string expected = repo->runGit("log --bogus-option", &exitCode);
+    Result result = gitty("--bogus-option");
+    EXPECT_EQ(result.exitCode, exitCode);
+    EXPECT_EQ(result.err, expected);
+}

@@ -188,7 +188,8 @@ TEST_F(CommitWorkflowTest, MultipleMessagesBecomeParagraphs) {
     Result result = commit({"-m", "subject", "-m", "body one", "-m", "body two"});
     ASSERT_EQ(result.code, 0);
     EXPECT_EQ(headCommit().message, "subject\n\nbody one\n\nbody two\n");
-    EXPECT_EQ(result.out, "[master " + shortHead() + "] subject\n");
+    EXPECT_EQ(result.out, "[master " + shortHead() + "] subject\n"
+                          " 1 file changed, 1 insertion(+)\n create mode 100644 b.txt\n");
 }
 
 TEST_F(CommitWorkflowTest, MessageWhitespaceIsCleanedButCommentsKeptForMessageOption) {
@@ -317,7 +318,8 @@ TEST_F(CommitWorkflowTest, AmendReusesParentsAuthorAndMessage) {
     EXPECT_EQ(amended.message, "second\n");
     EXPECT_EQ(amended.author, originalAuthor);
     EXPECT_EQ(result.out, "[master " + shortHead() + "] second\n Author: Orig <orig@x>\n"
-                          " Date: Fri Mar 18 01:58:31 2005 +0000\n");
+                          " Date: Fri Mar 18 01:58:31 2005 +0000\n"
+                          " 2 files changed, 2 insertions(+)\n create mode 100644 b.txt\n create mode 100644 c.txt\n");
 }
 
 TEST_F(CommitWorkflowTest, AmendWithMessageAndResetAuthor) {
@@ -475,4 +477,45 @@ TEST_F(CommitWorkflowTest, CommitIdsMatchRealGit) {
     std::string theirs = repo.runGit("commit-tree " + headCommit().tree + " -m subject -m body");
     theirs.erase(theirs.find_last_not_of("\n") + 1);
     EXPECT_EQ(ours, theirs);
+}
+
+TEST_F(CommitWorkflowTest, SummaryDiffstatMatchesRealGit) {
+    if (!TestRepo::gitAvailable()) {
+        GTEST_SKIP() << "git not installed";
+    }
+    setEnv("GIT_AUTHOR_DATE", "1700000000 +0000");
+    setEnv("GIT_COMMITTER_DATE", "1700000000 +0000");
+
+    auto compare = [&](const std::string& message, bool rootCommit) {
+        Result ours = commit({"-m", message});
+        ASSERT_EQ(ours.code, 0) << ours.err;
+        repo.runGit(rootCommit ? "update-ref -d HEAD" : "reset -q --soft HEAD~1");
+        int exitCode = -1;
+        std::string theirs = repo.runGit("commit -m " + message, &exitCode);
+        ASSERT_EQ(exitCode, 0) << theirs;
+        EXPECT_EQ(ours.out, theirs) << "for commit " << message;
+    };
+
+    repo.writeFile("a.txt", "one\ntwo\nthree\n");
+    repo.writeFile("dir/b.txt", "b\n");
+    repo.runGit("add -A");
+    compare("root", true);
+
+    repo.writeFile("a.txt", "one\nTWO\nthree\nfour\n");
+    repo.writeFile("c.txt", "c\n");
+    fs::permissions(root / "dir" / "b.txt", fs::perms::owner_exec, fs::perm_options::add);
+    repo.runGit("add -A");
+    compare("modify", false);
+
+    repo.runGit("mv c.txt moved.txt");
+    repo.runGit("rm -q dir/b.txt");
+    compare("rename", false);
+
+    repo.writeFile("bin.dat", std::string("\0\1\2", 3));
+    repo.writeFile("nonl.txt", "x");
+    repo.runGit("add -A");
+    compare("binary", false);
+
+    repo.runGit("rm -q a.txt bin.dat nonl.txt moved.txt");
+    compare("everything-gone", false);
 }

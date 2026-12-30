@@ -2,6 +2,7 @@
 #include "commands/command_option.h"
 #include "core/blob.h"
 #include "core/commit.h"
+#include "core/diff_output.h"
 #include "core/entry.h"
 #include "core/object_util.h"
 #include "core/refs.h"
@@ -478,10 +479,12 @@ std::string CommitCommand::writeTree(Database& database, const Index& index) con
   return root->getOid();
 }
 
-void CommitCommand::printSummary(const std::string& oid, bool root, const std::string& message, const Author& author,
-                                 const Identity& committer, bool showDate) const {
+void CommitCommand::printSummary(const Database& database, const std::string& oid, const std::string& treeOid,
+                                 const std::vector<std::string>& parents, const std::string& message,
+                                 const Author& author, const Identity& committer, bool showDate) const {
   Refs refs(gitPath);
   std::string where = refs.isDetachedHead() ? "detached HEAD" : refs.getCurrentBranch();
+  bool root = parents.empty();
   std::cout << "[" << where;
   if (root) {
     std::cout << " (root-commit)";
@@ -496,6 +499,11 @@ void CommitCommand::printSummary(const std::string& oid, bool root, const std::s
   if (!committer.explicitlyGiven) {
     std::cout << " Committer: " << committer.person.ident() << "\n" << implicitIdentityAdvice();
   }
+  std::string parentTree = root ? "" : parseCommit(database.readTyped(parents.front(), "commit").content).tree;
+  std::vector<diff::FilePair> pairs = diff::diffTrees(database, parentTree, treeOid);
+  diff::Writer writer(database, diff::OutputOptions{});
+  writer.writeStat(std::cout, pairs, false);
+  writer.writeSummary(std::cout, pairs);
   std::cout.flush();
 }
 
@@ -607,7 +615,7 @@ int CommitCommand::execute() {
     refs.advanceHead(commit.getOid());
 
     if (!quiet) {
-      printSummary(commit.getOid(), commit.isRoot(), message, author, committer, showDate);
+      printSummary(database, commit.getOid(), treeOid, parents, message, author, committer, showDate);
     }
     return 0;
   } catch (const IdentityError& error) {

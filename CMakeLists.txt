@@ -48,6 +48,7 @@ add_library(gitty_core STATIC
         src/core/http_transport.cpp
         src/core/local_transport.cpp
         src/core/refspec.cpp
+        src/core/diff_output.cpp
         src/core/refs.cpp
         src/core/lock_file.cpp
         src/core/loose_object_store.cpp

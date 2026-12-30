@@ -99,7 +99,8 @@ TEST_F(FoundationTest, CommitOnNonMasterBranchAdvancesThatBranchOnly) {
     EXPECT_EQ(refs().getBranchCommit("master"), masterBefore);
     EXPECT_NE(refs().getBranchCommit("topic"), masterBefore);
     EXPECT_EQ(refs().getHeadCommit(), refs().getBranchCommit("topic"));
-    EXPECT_EQ(output, "[topic " + refs().getBranchCommit("topic").substr(0, 7) + "] on topic\n");
+    EXPECT_EQ(output, "[topic " + refs().getBranchCommit("topic").substr(0, 7) + "] on topic\n"
+                      " 1 file changed, 1 insertion(+)\n create mode 100644 b.txt\n");
 }
 
 TEST_F(FoundationTest, RootCommitOnUnbornNestedBranchReportsBranchName) {
@@ -109,7 +110,8 @@ TEST_F(FoundationTest, RootCommitOnUnbornNestedBranchReportsBranchName) {
     std::string output = commit("initial");
     std::string oid = refs().getBranchCommit("feature/v1.0");
     ASSERT_EQ(oid.size(), 40u);
-    EXPECT_EQ(output, "[feature/v1.0 (root-commit) " + oid.substr(0, 7) + "] initial\n");
+    EXPECT_EQ(output, "[feature/v1.0 (root-commit) " + oid.substr(0, 7) + "] initial\n"
+                      " 1 file changed, 1 insertion(+)\n create mode 100644 a.txt\n");
     EXPECT_FALSE(refs().branchExists("master"));
 }
 
@@ -126,7 +128,8 @@ TEST_F(FoundationTest, CommitWhileDetachedMovesHeadAndReportsDetached) {
     std::string head = refs().getHeadCommit();
     EXPECT_NE(head, first);
     EXPECT_EQ(refs().getBranchCommit("master"), first);
-    EXPECT_EQ(output, "[detached HEAD " + head.substr(0, 7) + "] detached work\n");
+    EXPECT_EQ(output, "[detached HEAD " + head.substr(0, 7) + "] detached work\n"
+                      " 1 file changed, 1 insertion(+)\n create mode 100644 b.txt\n");
 }
 
 TEST_F(FoundationTest, CheckoutAcceptsRevisionSyntax) {

@@ -1,5 +1,6 @@
 #include "commands/log_command.h"
 #include "core/database.h"
+#include "core/diff_output.h"
 #include "core/graph.h"
 #include "core/refs.h"
 #include "core/revision.h"
@@ -7,6 +8,7 @@
 #include <cctype>
 #include <functional>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 
 namespace {
@@ -175,6 +177,23 @@ LogCommand::LogCommand() {
            [&walk](const std::string& value) { walk.minParents = parseCount(value); }, "<number>");
   addValue("", "--max-parents", "show only commits which have at most that many parent commits",
            [&walk](const std::string& value) { walk.maxParents = parseLimit(value); }, "<number>");
+  addFlag("-p", "--patch", "generate patch", [this] { showPatch = true; });
+  addFlag("-u", "", "synonym for -p", [this] { showPatch = true; });
+  addOption(std::make_unique<CallbackOption>(
+      "-U", "--unified", "generate diffs with <n> lines context", ArgumentMode::Optional,
+      [this](const std::optional<std::string>& value) {
+        showPatch = true;
+        if (value) {
+          if (!allDigits(*value)) throw OptionError("expects a numerical value");
+          diffOptions.context = static_cast<size_t>(std::stoull(*value));
+        }
+      },
+      nullptr, "<n>"));
+  addFlag("", "--stat", "generate diffstat", [this] { showStat = true; });
+  addFlag("", "--numstat", "machine friendly --stat", [this] { showNumStat = true; });
+  addFlag("", "--shortstat", "output only the last line of --stat", [this] { showShortStat = true; });
+  addFlag("", "--name-only", "show only names of changed files", [this] { showNameOnly = true; });
+  addFlag("", "--name-status", "show only names and status of changed files", [this] { showNameStatus = true; });
   addOption(std::make_unique<CallbackOption>(
       "", "--color", "show colored output", ArgumentMode::Optional,
       [this](const std::optional<std::string>& value) {
@@ -183,6 +202,57 @@ LogCommand::LogCommand() {
         colorWhen = when;
       },
       [this] { colorWhen = ColorWhen::Never; }, "<when>"));
+}
+
+bool LogCommand::diffRequested() const {
+  return showPatch || showStat || showShortStat || showNumStat || showNameOnly || showNameStatus;
+}
+
+std::string LogCommand::commitDiff(const Database& database, const CommitData& commit, bool color) const {
+  if (commit.parents.size() > 1 && !walkOptions.firstParent) {
+    return "";
+  }
+  std::string parentTree;
+  if (!commit.parents.empty()) {
+    parentTree = parseCommit(database.readTyped(commit.parents.front(), "commit").content).tree;
+  }
+  std::vector<diff::FilePair> pairs =
+      diff::filterPairs(diff::diffTrees(database, parentTree, commit.tree), walkOptions.paths);
+  if (pairs.empty()) {
+    return "";
+  }
+
+  diff::OutputOptions outputOptions;
+  outputOptions.diff = diffOptions;
+  outputOptions.color = color;
+  diff::Writer writer(database, outputOptions);
+  std::ostringstream out;
+  if (showNameOnly || showNameStatus) {
+    writer.writeNames(out, pairs, showNameStatus);
+    return out.str();
+  }
+  bool separator = false;
+  if (showNumStat) {
+    writer.writeNumStat(out, pairs);
+    separator = true;
+  }
+  if (showStat) {
+    writer.writeStat(out, pairs, true);
+    separator = true;
+  }
+  if (showShortStat) {
+    writer.writeStat(out, pairs, false);
+    separator = true;
+  }
+  if (showPatch) {
+    if (separator) {
+      out << "\n";
+    }
+    for (const auto& pair : pairs) {
+      writer.writePatch(out, pair);
+    }
+  }
+  return out.str();
 }
 
 void LogCommand::resolveRevisionsAndPaths(const RevisionResolver& resolver, const Database& database) {
@@ -344,6 +414,23 @@ int LogCommand::execute() {
     if (pretty.useTerminator && !emptyFormat) {
       if (!missingNewline) writer.showPadding();
       out += "\n";
+    }
+    if (diffRequested()) {
+      std::string diffText = commitDiff(database, data, pretty.color);
+      if (!diffText.empty()) {
+        bool separate = pretty.style != PrettyStyle::Oneline && !emptyFormat;
+        if (separate) {
+          writer.showPadding();
+          out += showPatch && (showStat || showNumStat || showShortStat) ? "---\n" : "\n";
+        }
+        size_t start = 0;
+        while (start < diffText.size()) {
+          size_t end = diffText.find('\n', start);
+          writer.showPadding();
+          out += diffText.substr(start, end - start + 1);
+          start = end + 1;
+        }
+      }
     }
     shownOne = true;
     std::cout << out;
