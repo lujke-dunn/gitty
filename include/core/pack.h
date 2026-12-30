@@ -2,27 +2,51 @@
 #define PACK_H
 
 #include "core/database.h"
-#include <filesystem>
-#include <ostream>
+#include <cstdint>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
-namespace fs = std::filesystem;
+enum class PackObjectType : int {
+  Commit = 1,
+  Tree = 2,
+  Blob = 3,
+  Tag = 4,
+  OfsDelta = 6,
+  RefDelta = 7,
+};
 
-class PackFile {
+PackObjectType packTypeFor(const std::string& objectType);
+
+struct PackEntry {
+  std::string oid;
+  PackObjectType baseType = PackObjectType::Blob;
+  std::string data;
+  std::optional<std::string> deltaBase;
+};
+
+class PackWriter {
   private:
-    Database database;
-    std::vector<std::string> objectOids;
+    const Database& database;
+    std::vector<PackEntry> entries;
+    std::map<std::string, size_t> entryIndex;
+    std::string trailerHex;
 
-    void writePackedSize(std::ostream& out, size_t size, int type);
+    static void writeEntryHeader(std::string& out, PackObjectType type, uint64_t size);
+    static void writeOffsetEncoding(std::string& out, uint64_t distance);
+    std::vector<size_t> writeOrder() const;
 
   public:
-    explicit PackFile(const fs::path& gitPath);
+    explicit PackWriter(const Database& objectDatabase);
 
-    void addObject(const std::string& oid);
-    std::string generate();
+    bool addObject(const std::string& oid);
+    void addDelta(const std::string& oid, const std::string& baseOid, std::string deltaData);
+    bool contains(const std::string& oid) const { return entryIndex.count(oid) > 0; }
 
-    size_t getObjectCount() const { return objectOids.size(); }
+    size_t objectCount() const { return entries.size(); }
+    std::string write();
+    const std::string& checksum() const { return trailerHex; }
 };
 
 #endif

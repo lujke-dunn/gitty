@@ -1,157 +1,703 @@
-#include "../../include/commands/push_command.h"
-#include "../../include/commands/command_option.h"
-#include "../../include/core/remote.h"
-#include "../../include/core/object_walker.h"
-#include "../../include/core/pack.h"
-#include "../../include/core/git_protocol.h"
+#include "commands/push_command.h"
+#include "commands/command_option.h"
+#include "core/database.h"
+#include "core/object_parser.h"
+#include "core/object_walker.h"
+#include "core/pack.h"
+#include "core/refs.h"
+#include "core/revision.h"
+#include "core/transport.h"
+#include <deque>
+#include <iomanip>
 #include <iostream>
-#include <fstream> 
-#include <cstdlib>
+#include <set>
+#include <sstream>
 
-PushCommand::PushCommand() : force(false) {
-  addOption(std::make_unique<BoolOption>(
-        "-f", "--force", &force,
-        "Force push (overwrite remote branch)"
-  )); 
+namespace {
+  constexpr size_t kAbbrevLength = 7;
+  constexpr int kSummaryWidth = 2 * kAbbrevLength + 3;
+  constexpr int kRejectedExitCode = 1;
+
+  class PushRefError : public std::runtime_error {
+    public:
+      explicit PushRefError(const std::string& message) : std::runtime_error(message) {}
+  };
+
+  bool startsWith(const std::string& text, const std::string& prefix) {
+    return text.rfind(prefix, 0) == 0;
+  }
+
+  std::string abbreviate(const std::string& oid) {
+    return oid.substr(0, kAbbrevLength);
+  }
+
+  bool isRejected(PushCommand::UpdateStatus status) {
+    using Status = PushCommand::UpdateStatus;
+    return status == Status::RejectNonFastForward || status == Status::RejectFetchFirst ||
+           status == Status::RejectAlreadyExists || status == Status::RejectStale ||
+           status == Status::RemoteRejected;
+  }
+
+  bool succeeded(PushCommand::UpdateStatus status) {
+    return status == PushCommand::UpdateStatus::Ok || status == PushCommand::UpdateStatus::UpToDate;
+  }
+
+  std::string peelToCommit(const Database& database, std::string oid, std::vector<std::string>* tagChain = nullptr) {
+    for (int depth = 0; depth < 64; ++depth) {
+      RawObject object = database.read(oid);
+      if (object.type != "tag") {
+        return object.type == "commit" ? oid : "";
+      }
+      if (tagChain) tagChain->push_back(oid);
+      oid = parseTag(object.content).object;
+    }
+    return "";
+  }
+
+  void writeHint(const std::string& text) {
+    std::istringstream lines(text);
+    std::string line;
+    while (std::getline(lines, line)) {
+      std::cerr << "hint: " << line << std::endl;
+    }
+  }
 }
 
-std::string PushCommand::getCurrentCommit(const std::string& branchName) {
-  fs::path refPath = gitPath / "refs" / "heads" / branchName;
-
-  if (!fs::exists(refPath)) {
-    std::runtime_error("Branch '" + branchName + "' does not exist"); 
-  }
-
-  std::ifstream file(refPath); 
-  std::string   commitOid; 
-  std::getline(file, commitOid); 
-
-  commitOid.erase(0, commitOid.find_first_not_of(" \t\r\n"));
-  commitOid.erase(commitOid.find_last_not_of(" \t\r\n") + 1); 
-
-  return commitOid;
+PushCommand::PushCommand() {
+  addOption(std::make_unique<BoolOption>("-f", "--force", &force, "force updates"));
+  addOption(std::make_unique<BoolOption>("", "--force-with-lease", &forceWithLease,
+                                         "require old value of ref to match the remote-tracking ref"));
+  addOption(std::make_unique<BoolOption>("-u", "--set-upstream", &setUpstream, "set upstream for git pull/status"));
+  addOption(std::make_unique<BoolOption>("-d", "--delete", &deleteRefs, "delete refs"));
+  addOption(std::make_unique<BoolOption>("", "--tags", &pushTags, "push tags (can't be used with --all or --mirror)"));
+  addOption(std::make_unique<BoolOption>("-n", "--dry-run", &dryRun, "dry run"));
+  addOption(std::make_unique<BoolOption>("-v", "--verbose", &verbose, "be more verbose"));
+  addOption(std::make_unique<BoolOption>("-q", "--quiet", &quiet, "be more quiet"));
 }
 
-std::string PushCommand::getAuthToken() {
-  const char* envToken = std::getenv("GITHUB_TOKEN"); 
-  if (envToken) {
-    return std::string(envToken); 
+std::string PushCommand::shortRefName(const std::string& refName) {
+  for (const char* prefix : {"refs/heads/", "refs/tags/", "refs/remotes/"}) {
+    if (startsWith(refName, prefix)) {
+      return refName.substr(std::string(prefix).size());
+    }
   }
-
-  std::string token = getConfigValue("github", "token"); 
-  if (!token.empty()) {
-    return token;
-  }
-
-  return "";
+  return refName;
 }
 
-std::string PushCommand::getUsername() {
-  const char* envUsername = std::getenv("GITHUB_USERNAME"); 
-  if (envUsername) {
-    return std::string(envUsername); 
+bool PushCommand::isAncestor(const Database& database, const std::string& ancestor, const std::string& descendant) {
+  try {
+    std::string start = peelToCommit(database, descendant);
+    std::string target = peelToCommit(database, ancestor);
+    if (start.empty() || target.empty()) {
+      return false;
+    }
+    std::set<std::string> visited;
+    std::deque<std::string> queue{start};
+    while (!queue.empty()) {
+      std::string oid = queue.front();
+      queue.pop_front();
+      if (oid == target) {
+        return true;
+      }
+      if (!visited.insert(oid).second) {
+        continue;
+      }
+      CommitData commit = parseCommit(database.readTyped(oid, "commit").content);
+      for (const auto& parent : commit.parents) {
+        queue.push_back(parent);
+      }
+    }
+  } catch (const std::exception&) {
+    return false;
+  }
+  return false;
+}
+
+void PushCommand::resolveDestination(const std::vector<std::string>& arguments, std::vector<std::string>& refspecTexts) {
+  Refs refs(gitPath);
+  std::string branch = refs.getCurrentBranch();
+
+  if (arguments.empty()) {
+    std::optional<std::string> chosen;
+    if (!branch.empty()) {
+      chosen = config->get("branch." + branch + ".pushRemote");
+    }
+    if (!chosen) chosen = config->get("remote.pushDefault");
+    if (!chosen && !branch.empty()) chosen = config->get("branch." + branch + ".remote");
+    remoteName = chosen.value_or("origin");
+    if (!config->get("remote." + remoteName + ".url")) {
+      throw std::runtime_error("No configured push destination.\n"
+                               "Either specify the URL from the command-line or configure a remote repository using\n\n"
+                               "    gitty remote add <name> <url>\n\n"
+                               "and then push using the remote name\n\n"
+                               "    gitty push <name>\n");
+    }
+  } else {
+    remoteName = arguments[0];
+    refspecTexts.assign(arguments.begin() + 1, arguments.end());
   }
 
-  std::string username = getConfigValue("github", "username"); 
-  if (!username.empty()) {
-    return username; 
+  if (auto url = config->get("remote." + remoteName + ".url")) {
+    namedRemote = true;
+    remoteUrl = config->get("remote." + remoteName + ".pushurl").value_or(*url);
+    for (const auto& fetch : config->getAll("remote." + remoteName + ".fetch")) {
+      try {
+        trackingRefspecs.push_back(Refspec::parse(fetch));
+      } catch (const RefspecError&) {
+      }
+    }
+    return;
   }
 
-  return ""; 
+  std::error_code error;
+  bool looksLikeUrl = remoteName.find('/') != std::string::npos || remoteName.find(':') != std::string::npos ||
+                      fs::is_directory(remoteName, error);
+  if (!looksLikeUrl) {
+    throw std::runtime_error("'" + remoteName + "' does not appear to be a git repository\n"
+                             "fatal: Could not read from remote repository.\n\n"
+                             "Please make sure you have the correct access rights\n"
+                             "and the repository exists.");
+  }
+  remoteUrl = remoteName;
+  namedRemote = false;
+}
+
+std::vector<std::string> PushCommand::defaultRefspecs() const {
+  if (auto configured = config->getAll("remote." + remoteName + ".push"); namedRemote && !configured.empty()) {
+    return configured;
+  }
+
+  Refs refs(gitPath);
+  std::string branch = refs.getCurrentBranch();
+  if (branch.empty()) {
+    throw std::runtime_error("You are not currently on a branch.\n"
+                             "To push the history leading to the current (detached HEAD)\n"
+                             "state now, use\n\n"
+                             "    gitty push " + remoteName + " HEAD:<name-of-remote-branch>\n");
+  }
+
+  std::string localRef = "refs/heads/" + branch;
+  auto upstreamRemote = config->get("branch." + branch + ".remote");
+  auto upstreamMerge = config->get("branch." + branch + ".merge");
+  bool triangular = remoteName != upstreamRemote.value_or("origin");
+
+  if (triangular || (setUpstream && !upstreamMerge)) {
+    return {localRef + ":" + localRef};
+  }
+  if (!upstreamMerge || upstreamRemote.value_or("") != remoteName) {
+    throw std::runtime_error("The current branch " + branch + " has no upstream branch.\n"
+                             "To push the current branch and set the remote as upstream, use\n\n"
+                             "    gitty push --set-upstream " + remoteName + " " + branch + "\n");
+  }
+  if (*upstreamMerge != localRef) {
+    throw std::runtime_error("The upstream branch of your current branch does not match\n"
+                             "the name of your current branch.  To push to the upstream branch\n"
+                             "on the remote, use\n\n"
+                             "    gitty push " + remoteName + " HEAD:" + shortRefName(*upstreamMerge) + "\n\n"
+                             "To push to the branch of the same name on the remote, use\n\n"
+                             "    gitty push " + remoteName + " HEAD\n");
+  }
+  return {localRef + ":" + *upstreamMerge};
+}
+
+std::string PushCommand::expandDestination(const std::string& destination, const std::string& localRef,
+                                           const RefAdvertisement& advertisement) const {
+  if (startsWith(destination, "refs/")) {
+    return destination;
+  }
+  for (const auto& candidate : {"refs/" + destination, "refs/tags/" + destination, "refs/heads/" + destination,
+                                "refs/remotes/" + destination}) {
+    if (advertisement.find(candidate)) {
+      return candidate;
+    }
+  }
+  if (startsWith(localRef, "refs/heads/")) {
+    return "refs/heads/" + destination;
+  }
+  if (startsWith(localRef, "refs/tags/")) {
+    return "refs/tags/" + destination;
+  }
+  throw PushRefError("The destination you provided is not a full refname (i.e.,\n"
+                     "starting with \"refs/\") and it does not match an existing ref on the remote: '" +
+                     destination + "'");
+}
+
+void PushCommand::addUpdatesForRefspec(const Refspec& refspec, const RefAdvertisement& advertisement,
+                                       std::vector<PlannedUpdate>& updates) const {
+  Refs refs(gitPath);
+  RevisionResolver resolver(gitPath);
+  bool forced = refspec.force || force;
+
+  auto append = [&updates, &advertisement](PlannedUpdate update) {
+    for (const auto& existing : updates) {
+      if (existing.remoteRef == update.remoteRef) {
+        return;
+      }
+    }
+    update.oldOid = advertisement.find(update.remoteRef).value_or(protocol::kZeroOid);
+    updates.push_back(std::move(update));
+  };
+
+  if (refspec.isDelete()) {
+    std::string target = refspec.dst;
+    if (!startsWith(target, "refs/")) {
+      for (const auto& candidate : {"refs/" + target, "refs/tags/" + target, "refs/heads/" + target}) {
+        if (advertisement.find(candidate)) {
+          target = candidate;
+          break;
+        }
+      }
+    }
+    if (!advertisement.find(target)) {
+      throw PushRefError("unable to delete '" + refspec.dst + "': remote ref does not exist");
+    }
+    PlannedUpdate update;
+    update.remoteRef = target;
+    update.newOid = protocol::kZeroOid;
+    update.force = forced;
+    append(update);
+    return;
+  }
+
+  if (refspec.pattern) {
+    std::string prefix = refspec.src.substr(0, refspec.src.find('*'));
+    for (const auto& ref : refs.list(prefix)) {
+      auto destination = refspec.mapToDestination(ref.name);
+      if (!destination || !ref.symbolicTarget.empty()) {
+        continue;
+      }
+      PlannedUpdate update;
+      update.source = ref.name;
+      update.localRef = ref.name;
+      update.remoteRef = *destination;
+      update.newOid = ref.oid;
+      update.force = forced;
+      append(update);
+    }
+    return;
+  }
+
+  PlannedUpdate update;
+  update.source = refspec.src;
+  update.force = forced;
+  if (refspec.src == "HEAD" || refspec.src == "@") {
+    update.newOid = refs.getHeadCommit();
+    std::string branch = refs.getCurrentBranch();
+    if (!branch.empty()) {
+      update.localRef = "refs/heads/" + branch;
+    }
+  } else if (auto refName = resolver.resolveRefName(refspec.src)) {
+    update.localRef = *refName;
+    update.newOid = refs.resolve(*refName).value_or("");
+  } else {
+    try {
+      update.newOid = resolver.resolve(refspec.src);
+    } catch (const std::exception&) {
+      throw PushRefError("src refspec " + refspec.src + " does not match any");
+    }
+  }
+  if (update.newOid.empty()) {
+    throw PushRefError("src refspec " + refspec.src + " does not match any");
+  }
+
+  if (refspec.dst.empty()) {
+    if (update.localRef.empty()) {
+      throw PushRefError("The destination you provided is not a full refname (i.e.,\n"
+                         "starting with \"refs/\"). Use '" + refspec.src + ":refs/heads/<name>'");
+    }
+    update.remoteRef = update.localRef;
+  } else {
+    update.remoteRef = expandDestination(refspec.dst, update.localRef, advertisement);
+  }
+  if (!Refs::isValidRefName(update.remoteRef)) {
+    throw PushRefError("invalid destination ref '" + update.remoteRef + "'");
+  }
+  append(update);
+}
+
+std::vector<PushCommand::PlannedUpdate> PushCommand::planUpdates(const std::vector<std::string>& refspecTexts,
+                                                                 const RefAdvertisement& advertisement) const {
+  std::vector<PlannedUpdate> updates;
+  for (const auto& text : refspecTexts) {
+    Refspec refspec;
+    try {
+      refspec = Refspec::parse(text);
+    } catch (const RefspecError& error) {
+      throw PushRefError(error.what());
+    }
+    addUpdatesForRefspec(refspec, advertisement, updates);
+  }
+  return updates;
+}
+
+std::optional<std::string> PushCommand::trackingRefFor(const std::string& remoteRef) const {
+  if (!namedRemote) {
+    return std::nullopt;
+  }
+  return mapThroughRefspecs(trackingRefspecs, remoteRef);
+}
+
+void PushCommand::classify(PlannedUpdate& update, const Database& database) const {
+  if (update.isDelete()) {
+    update.status = UpdateStatus::Pending;
+    return;
+  }
+  if (update.oldOid == update.newOid) {
+    update.status = UpdateStatus::UpToDate;
+    return;
+  }
+
+  bool allowForce = update.force;
+  if (forceWithLease && !update.force) {
+    std::string expected = protocol::kZeroOid;
+    if (auto tracking = trackingRefFor(update.remoteRef)) {
+      expected = Refs(gitPath).resolve(*tracking).value_or(protocol::kZeroOid);
+    }
+    if (expected != update.oldOid) {
+      update.status = UpdateStatus::RejectStale;
+      return;
+    }
+    allowForce = true;
+  }
+
+  if (protocol::isZeroOid(update.oldOid)) {
+    update.status = UpdateStatus::Pending;
+    return;
+  }
+
+  if (startsWith(update.remoteRef, "refs/tags/")) {
+    if (!allowForce) {
+      update.status = UpdateStatus::RejectAlreadyExists;
+      return;
+    }
+    update.forcedUpdate = true;
+  } else if (!database.exists(update.oldOid)) {
+    if (!allowForce) {
+      update.status = UpdateStatus::RejectFetchFirst;
+      return;
+    }
+    update.forcedUpdate = true;
+  } else if (!isAncestor(database, update.oldOid, update.newOid)) {
+    if (!allowForce) {
+      update.status = UpdateStatus::RejectNonFastForward;
+      return;
+    }
+    update.forcedUpdate = true;
+  }
+  update.status = UpdateStatus::Pending;
+}
+
+std::string PushCommand::buildPack(const std::vector<PlannedUpdate>& updates, const RefAdvertisement& advertisement,
+                                   const Database& database, size_t& objectCount) const {
+  std::set<std::string> remoteOids;
+  std::set<std::string> haves;
+  for (const auto& ref : advertisement.refs) {
+    for (const auto& oid : {ref.oid, ref.peeled}) {
+      if (oid.empty() || !database.exists(oid)) {
+        continue;
+      }
+      remoteOids.insert(oid);
+      try {
+        std::string commit = peelToCommit(database, oid);
+        if (!commit.empty()) {
+          haves.insert(commit);
+        }
+      } catch (const std::exception&) {
+      }
+    }
+  }
+
+  ObjectWalker walker(gitPath);
+  PackWriter writer(database);
+  for (const auto& update : updates) {
+    if (update.status != UpdateStatus::Pending || update.isDelete() || remoteOids.count(update.newOid)) {
+      continue;
+    }
+    std::vector<std::string> tags;
+    std::string commit = peelToCommit(database, update.newOid, &tags);
+    for (const auto& tag : tags) {
+      if (!remoteOids.count(tag)) {
+        writer.addObject(tag);
+      }
+    }
+    if (commit.empty()) {
+      std::string target = tags.empty() ? update.newOid : parseTag(database.read(tags.back()).content).object;
+      if (database.read(target).type != "blob") {
+        throw std::runtime_error("cannot push " + update.newOid + ": only commits, tags and blobs can be pushed");
+      }
+      writer.addObject(target);
+      continue;
+    }
+    for (const auto& oid : walker.collectObjects(commit, haves)) {
+      writer.addObject(oid);
+    }
+  }
+  objectCount = writer.objectCount();
+  return writer.write();
+}
+
+void PushCommand::updateTrackingRefs(const std::vector<PlannedUpdate>& updates) {
+  Refs refs(gitPath);
+  for (const auto& update : updates) {
+    if (!succeeded(update.status)) {
+      continue;
+    }
+    auto tracking = trackingRefFor(update.remoteRef);
+    if (!tracking) {
+      continue;
+    }
+    if (update.isDelete()) {
+      if (refs.exists(*tracking)) {
+        refs.deleteRef(*tracking);
+      }
+    } else {
+      refs.updateRef(*tracking, update.newOid);
+    }
+  }
+}
+
+void PushCommand::configureUpstream(const std::vector<PlannedUpdate>& updates) {
+  for (const auto& update : updates) {
+    if (!succeeded(update.status) || update.isDelete() || !startsWith(update.localRef, "refs/heads/") ||
+        !startsWith(update.remoteRef, "refs/heads/")) {
+      continue;
+    }
+    std::string branch = shortRefName(update.localRef);
+    config->set("branch." + branch + ".remote", remoteName);
+    config->set("branch." + branch + ".merge", update.remoteRef);
+    if (!quiet) {
+      std::cout << "branch '" << branch << "' set up to track '" << remoteName << "/"
+                << shortRefName(update.remoteRef) << "'." << std::endl;
+    }
+  }
+}
+
+void PushCommand::printSummary(const std::vector<PlannedUpdate>& updates, const std::string& displayUrl) const {
+  std::vector<std::string> lines;
+  for (const auto& update : updates) {
+    bool rejected = isRejected(update.status);
+    if (quiet && !rejected) continue;
+    if (update.status == UpdateStatus::UpToDate && !verbose) continue;
+
+    char flag = ' ';
+    std::string summary;
+    std::string reason;
+    std::string from = update.localRef.empty() ? update.source : shortRefName(update.localRef);
+    std::string to = shortRefName(update.remoteRef);
+
+    switch (update.status) {
+      case UpdateStatus::UpToDate:
+        flag = '=';
+        summary = "[up to date]";
+        break;
+      case UpdateStatus::RejectNonFastForward:
+        flag = '!';
+        summary = "[rejected]";
+        reason = "non-fast-forward";
+        break;
+      case UpdateStatus::RejectFetchFirst:
+        flag = '!';
+        summary = "[rejected]";
+        reason = "fetch first";
+        break;
+      case UpdateStatus::RejectAlreadyExists:
+        flag = '!';
+        summary = "[rejected]";
+        reason = "already exists";
+        break;
+      case UpdateStatus::RejectStale:
+        flag = '!';
+        summary = "[rejected]";
+        reason = "stale info";
+        break;
+      case UpdateStatus::RemoteRejected:
+        flag = '!';
+        summary = "[remote rejected]";
+        reason = update.remoteReason;
+        break;
+      default:
+        if (update.isDelete()) {
+          flag = '-';
+          summary = "[deleted]";
+        } else if (protocol::isZeroOid(update.oldOid)) {
+          flag = '*';
+          if (startsWith(update.remoteRef, "refs/tags/")) summary = "[new tag]";
+          else if (startsWith(update.remoteRef, "refs/heads/")) summary = "[new branch]";
+          else summary = "[new reference]";
+        } else if (update.forcedUpdate) {
+          flag = '+';
+          summary = abbreviate(update.oldOid) + "..." + abbreviate(update.newOid);
+          reason = "forced update";
+        } else {
+          summary = abbreviate(update.oldOid) + ".." + abbreviate(update.newOid);
+        }
+        break;
+    }
+
+    std::ostringstream line;
+    line << ' ' << flag << ' ' << std::left << std::setw(kSummaryWidth) << summary << ' ';
+    if (update.isDelete() || from.empty()) {
+      line << to;
+    } else {
+      line << from << " -> " << to;
+    }
+    if (!reason.empty()) {
+      line << " (" << reason << ")";
+    }
+    lines.push_back(line.str());
+  }
+
+  if (lines.empty()) {
+    if (!quiet) {
+      std::cerr << "Everything up-to-date" << std::endl;
+    }
+    return;
+  }
+  std::cerr << "To " << displayUrl << std::endl;
+  for (const auto& line : lines) {
+    std::cerr << line << std::endl;
+  }
+}
+
+void PushCommand::printRejectionHints(const std::vector<PlannedUpdate>& updates) const {
+  std::string currentRef = "refs/heads/" + Refs(gitPath).getCurrentBranch();
+  bool nonFastForwardCurrent = false;
+  bool nonFastForwardOther = false;
+  bool fetchFirst = false;
+  bool alreadyExists = false;
+  for (const auto& update : updates) {
+    if (update.status == UpdateStatus::RejectNonFastForward) {
+      (update.localRef == currentRef ? nonFastForwardCurrent : nonFastForwardOther) = true;
+    }
+    fetchFirst = fetchFirst || update.status == UpdateStatus::RejectFetchFirst;
+    alreadyExists = alreadyExists || update.status == UpdateStatus::RejectAlreadyExists;
+  }
+
+  const std::string seeAlso = "See the 'Note about fast-forwards' in 'gitty push --help' for details.";
+  if (nonFastForwardCurrent) {
+    writeHint("Updates were rejected because the tip of your current branch is behind\n"
+              "its remote counterpart. If you want to integrate the remote changes,\n"
+              "use 'gitty pull' before pushing again.\n" + seeAlso);
+  } else if (nonFastForwardOther) {
+    writeHint("Updates were rejected because a pushed branch tip is behind its remote\n"
+              "counterpart. If you want to integrate the remote changes, use 'gitty pull'\n"
+              "before pushing again.\n" + seeAlso);
+  } else if (fetchFirst) {
+    writeHint("Updates were rejected because the remote contains work that you do not\n"
+              "have locally. This is usually caused by another repository pushing to\n"
+              "the same ref. If you want to integrate the remote changes, use\n"
+              "'gitty pull' before pushing again.\n" + seeAlso);
+  } else if (alreadyExists) {
+    writeHint("Updates were rejected because the tag already exists in the remote.");
+  }
 }
 
 int PushCommand::execute() {
-  std::string remoteName = "origin"; 
-  std::string branchName = "master"; 
-
-  if (positionalArgs.size() >= 1) {
-    remoteName = positionalArgs[0]; 
-  }
-  if (positionalArgs.size() >= 2) {
-    branchName = positionalArgs[1];
+  if (verbose && quiet) {
+    quiet = false;
   }
 
+  std::vector<std::string> refspecTexts;
+  resolveDestination(positionalArgs, refspecTexts);
+
+  if (deleteRefs) {
+    if (refspecTexts.empty()) {
+      throw std::runtime_error("--delete doesn't make sense without any refs");
+    }
+    for (auto& text : refspecTexts) {
+      if (text.find(':') != std::string::npos) {
+        throw std::runtime_error("--delete only accepts plain target ref names");
+      }
+      text = ":" + text;
+    }
+  }
+  if (refspecTexts.empty() && !pushTags) {
+    refspecTexts = defaultRefspecs();
+  }
+  if (pushTags) {
+    refspecTexts.push_back(std::string(force ? "+" : "") + "refs/tags/*:refs/tags/*");
+  }
+
+  std::unique_ptr<Transport> transport = openTransport(remoteUrl, config.get());
+  std::string displayUrl = transport->displayUrl();
+  if (verbose) {
+    std::cerr << "Pushing to " << displayUrl << std::endl;
+  }
+
+  RefAdvertisement advertisement = transport->advertisedRefs(Service::ReceivePack);
+  Database database(dbPath);
+
+  std::vector<PlannedUpdate> updates;
   try {
-    Remote remote = Remote::fromConfig(*config, remoteName); 
-
-    std::string currentCommit = getCurrentCommit(branchName); 
-
-    std::string serviceUrl = remote.getServiceUrl("git-receive-pack");
-
-    std::string username   =  getUsername(); 
-    std::string authToken  =  getAuthToken(); 
-    
-    if (username.empty()) {
-      std::cerr << "Warning: No username found" << std::endl; 
-      std::cerr << "Set username in config file" << std::endl; 
-    }
-
-    if (authToken.empty()) {
-      std::cerr << "Warning: No github token found" << std::endl;
-      std::cerr << "Set token in config file" << std::endl; 
-    }
-
-    GitProtocol protocol(authToken, username); 
-
-    std::cout << "Finding remote refs..." << std::endl; 
-    auto remoteRefs = protocol.discoverRefs(serviceUrl); 
-
-    std::string refName = "refs/heads/" + branchName;
-    std::string oldOid  = std::string(40, '0'); 
-
-    if (remoteRefs.find(refName) != remoteRefs.end()) {
-      oldOid = remoteRefs[refName]; 
-
-      if (oldOid == currentCommit) {
-        std::cout << "Everything up-to-date" << std::endl; 
-        return 0;
-      }
-
-      if (!force) {
-        // TODO check if its a FF 
-      }
-    }
-
-    ObjectWalker walker(gitPath); 
-    auto objects = walker.collectObjects(currentCommit);
-    std::cout << "Found " << objects.size() << " objects " << std::endl; 
-
-    PackFile pack(gitPath); 
-
-    for (const auto& oid : objects) {
-      std::cout << "Adding objects: " << oid << std::endl;
-      pack.addObject(oid); 
-    }
-
-    std::string packData = pack.generate(); 
-    std::cout << "Pack size: " << packData.length() << " bytes" << std::endl; 
-    
-    std::ofstream packFile("/tmp/test.pack", std::ios::binary);
-    packFile.write(packData.c_str(), packData.length()); 
-    packFile.close(); 
-
-
-    std::cout << "pack header (first 12 bytes)"; 
-    for (int i = 0; i < 12 && i < packData.length(); i++) {
-      printf("%02x ", (unsigned char)packData[i]);
-    }
-    
-    std::cout << "about to call send pack" <<std::endl;
-    std::cout << serviceUrl << " :serviceUrl" << std::endl; 
-    std::cout << refName << " : refname " << std::endl; 
-    std::cout << oldOid << " : oldOid" << std::endl;
-    std::cout << currentCommit << " : current commiiit " << std::endl;
-    std::cout << packData.length() << " : pack data length" << std::endl; 
-    protocol.sendPack(serviceUrl, refName, oldOid, currentCommit, packData); 
-    std::cout << "got send pack" << std::endl;
-
-    std::cout << "To " << remote.getUrl() << std::endl;
-    std::cout << "   " << oldOid.substr(0,7) << ".." << currentCommit.substr(0,7);
-    std::cout << "   " << branchName << " -> " << branchName << std::endl; 
-
-    return 0; 
-  } catch (const std::exception& e) {
-    std::cerr << "error: " << e.what() << std::endl; 
-    return 1; 
+    updates = planUpdates(refspecTexts, advertisement);
+  } catch (const PushRefError& error) {
+    std::cerr << "error: " << error.what() << std::endl;
+    std::cerr << "error: failed to push some refs to '" << displayUrl << "'" << std::endl;
+    return kRejectedExitCode;
   }
+
+  std::vector<RefUpdate> commands;
+  bool needsPack = false;
+  for (auto& update : updates) {
+    classify(update, database);
+    if (update.status == UpdateStatus::Pending) {
+      commands.push_back({update.oldOid, update.newOid, update.remoteRef});
+      needsPack = needsPack || !update.isDelete();
+    }
+  }
+
+  if (!commands.empty()) {
+    if (dryRun) {
+      for (auto& update : updates) {
+        if (update.status == UpdateStatus::Pending) update.status = UpdateStatus::Ok;
+      }
+    } else {
+      std::optional<std::string> pack;
+      if (needsPack) {
+        size_t objectCount = 0;
+        pack = buildPack(updates, advertisement, database, objectCount);
+        if (verbose) {
+          std::cerr << "Total " << objectCount << " (delta 0), reused 0 (delta 0), pack-reused 0" << std::endl;
+        }
+      }
+
+      SendPackOptions options;
+      options.quiet = quiet;
+      ReportStatus report = transport->sendPack(advertisement, commands, pack, options);
+      if (!report.unpackOk) {
+        std::cerr << "error: remote unpack failed: " << report.unpackError << std::endl;
+      }
+      for (auto& update : updates) {
+        if (update.status != UpdateStatus::Pending) continue;
+        const RefStatus* status = report.find(update.remoteRef);
+        if (status && status->ok && report.unpackOk) {
+          update.status = UpdateStatus::Ok;
+        } else {
+          update.status = UpdateStatus::RemoteRejected;
+          update.remoteReason = status ? (status->ok ? "unpacker error" : status->reason)
+                                       : (report.unpackOk ? "remote failed to report status" : "unpacker error");
+        }
+      }
+      updateTrackingRefs(updates);
+    }
+  } else if (!dryRun) {
+    updateTrackingRefs(updates);
+  }
+
+  printSummary(updates, displayUrl);
+
+  if (setUpstream && !dryRun) {
+    configureUpstream(updates);
+  }
+
+  bool anyRejected = false;
+  for (const auto& update : updates) {
+    anyRejected = anyRejected || isRejected(update.status);
+  }
+  if (anyRejected) {
+    std::cerr << "error: failed to push some refs to '" << displayUrl << "'" << std::endl;
+    printRejectionHints(updates);
+    return kRejectedExitCode;
+  }
+  return 0;
 }

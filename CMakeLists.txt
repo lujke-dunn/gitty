@@ -41,6 +41,13 @@ add_library(gitty_core STATIC
         src/core/pack_reader.cpp
         src/core/index_pack.cpp
         src/core/git_protocol.cpp
+        src/core/pkt_line.cpp
+        src/core/subprocess.cpp
+        src/core/credential.cpp
+        src/core/transport.cpp
+        src/core/http_transport.cpp
+        src/core/local_transport.cpp
+        src/core/refspec.cpp
         src/core/refs.cpp
         src/core/lock_file.cpp
         src/core/loose_object_store.cpp
@@ -119,6 +126,8 @@ add_executable(gitty_tests
         tests/integration/diff_command_test.cpp
         tests/unit/rev_walk_test.cpp
         tests/unit/log_support_test.cpp
+        tests/unit/protocol_test.cpp
+        tests/integration/push_test.cpp
 )
 target_link_libraries(gitty_tests
         gitty_core
@@ -126,6 +135,7 @@ target_link_libraries(gitty_tests
         OpenSSL::Crypto
 )
 target_include_directories(gitty_tests PRIVATE include tests/helpers)
+target_compile_definitions(gitty_tests PRIVATE GITTY_TEST_SUPPORT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/support")
 
 include(GoogleTest)
 gtest_discover_tests(gitty_tests)
