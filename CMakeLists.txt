@@ -74,6 +74,14 @@ add_executable(gitty_tests
         tests/unit/commit_test.cpp
         tests/integration/commit_command_test.cpp
         tests/integration/log_test.cpp
+        tests/integration/foundation_test.cpp
+        tests/unit/object_layer_test.cpp
+        tests/unit/object_parser_test.cpp
+        tests/unit/lock_file_test.cpp
+        tests/unit/repository_test.cpp
+        tests/unit/config_test.cpp
+        tests/unit/refs_test.cpp
+        tests/unit/revision_test.cpp
 )
 target_link_libraries(gitty_tests
         gitty_core
