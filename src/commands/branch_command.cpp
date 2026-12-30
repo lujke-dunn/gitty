@@ -13,8 +13,6 @@
 namespace {
   constexpr const char* kHeadsPrefix = "refs/heads/";
   constexpr const char* kRemotesPrefix = "refs/remotes/";
-  constexpr int kFatalExitCode = 128;
-  constexpr int kUsageExitCode = 129;
 
   struct ListItem {
     std::string display;

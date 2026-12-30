@@ -25,7 +25,6 @@
 namespace fs = std::filesystem;
 
 namespace {
-  constexpr int kFatalExitCode = 128;
   constexpr const char* kAutoCommentCandidates = "#;@!$%^&|:";
 
   mode_t fileModeOf(const fs::path& path) {
