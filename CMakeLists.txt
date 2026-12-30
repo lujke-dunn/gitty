@@ -84,6 +84,7 @@ add_executable(gitty_tests
         tests/unit/revision_test.cpp
         tests/unit/author_test.cpp
         tests/integration/commit_workflow_test.cpp
+        tests/integration/branch_command_test.cpp
 )
 target_link_libraries(gitty_tests
         gitty_core
