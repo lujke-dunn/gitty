@@ -1,53 +1,56 @@
-#ifndef DIFF_COMMAND
-#define DIFF_COMMAND
+#ifndef DIFF_COMMAND_H
+#define DIFF_COMMAND_H
 
 #include "command.h"
+#include "core/database.h"
+#include "core/diff_output.h"
+#include "core/object_parser.h"
 #include <map>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 class DiffCommand : public Command {
-private:
+  public:
+    enum class OutputFormat { Patch, Stat, NumStat, ShortStat, NameOnly, NameStatus, Quiet };
 
-    struct Edit {
-        enum Type { INSERT, DELETE, EQUAL };
-        Type        type;
-        std::string line;
-        int         oldLine;
-        int         newLine;
-    };
+    using Side = diff::FileSide;
+    using FilePair = diff::FilePair;
 
-    struct Hunk {
-        int oldStart;
-        int oldCount;
-        int newStart;
-        int newCount;
-        std::vector<Edit> edits;
-    };
+  private:
+    bool cached = false;
+    bool exitCode = false;
+    bool detectRenames = true;
+    std::optional<ColorWhen> colorWhen;
+    OutputFormat format = OutputFormat::Patch;
+    diff::DiffOptions diffOptions;
+    std::vector<std::string> revisionArgs;
+    std::vector<std::string> pathArgs;
+    bool sawDashDash = false;
 
-    std::vector<Hunk> groupIntoHunks(const std::vector<Edit>& edits, int contextLines = 3);
+    std::unique_ptr<Database> database;
 
-    struct DiffResult {
-        int editDistance;
-        std::map<int, std::map<int, int>> editDistanceHistory;
-    };
+    std::vector<std::string> pathspecs() const;
+    bool matchesPathspec(const std::string& path, const std::vector<std::string>& specs) const;
+    void classifyArguments();
 
-    DiffResult myersCore(const std::vector<std::string>& oldLines, std::vector<std::string>& newLines);
+    std::map<std::string, TreeEntry> readTree(const std::string& revision) const;
+    std::map<std::string, Side> indexSides() const;
+    std::optional<Side> worktreeSide(const std::string& path, int indexMode) const;
 
-    std::vector<Edit> myersDiff(const std::vector<std::string> &oldLines, std::vector<std::string> &newLines);
+    std::vector<FilePair> collectPairs();
 
-    std::vector<Edit> characterDiff(const std::vector<std::string>& oldStr, const std::vector<std::string>& newStr);
+    std::string readWorktreeContent(const Side& side) const;
 
-    void printUnifiedDiff(const std::vector<Edit>& edits, const std::string& indexFileName, const std::string& workspaceFileName);
-
-    void recordEditOperation(std::vector<Edit>& edits, int& currentOldIndex, int& currentNewIndex, int previousOldIndex, const std::vector<std::string>& oldLines, const std::vector<std::string>& newLines);
-
-    void recordMatchingLines(std::vector<Edit>& edits, int& currentOldIndex, int& currentNewIndex, int targetOldIndex, int targetNewIndex, const std::vector<std::string>& oldLines);
-
-public:
+  public:
     DiffCommand();
     int execute() override;
 
+    static std::string quotePath(const std::string& path) { return diff::quotePath(path); }
+    static std::string renameDisplayName(const std::string& from, const std::string& to) {
+      return diff::renameDisplayName(from, to);
+    }
 };
 
 #endif

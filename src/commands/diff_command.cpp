@@ -1,405 +1,346 @@
-#include "../../include/commands/diff_command.h"
-#include "../../include/core/workspace.h"
-#include "../../include/core/index.h"
-#include "../../include/core/object_util.h"
-#include <iostream>
-#include <fstream>
-#include <sstream>
+#include "commands/diff_command.h"
+#include "core/index.h"
+#include "core/object_util.h"
+#include "core/refs.h"
+#include "core/revision.h"
 #include <algorithm>
-#include <map>
-#include <stack>
-
-DiffCommand::DiffCommand() {}
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <sys/stat.h>
 
 namespace {
-    /**
-     * Represents a coordinate (oldIndex, newIndex) in the edit graph.
-     * - oldIndex: how many lines we've processed from the old file (0 - indexed)
-     * - newIndex: how many lines we've processed from the new file (also 0 - indexed) 
-     */
-    struct MatchExtent {
-        int oldIndex;
-        int newIndex;
-    };
 
-    MatchExtent extentThroughMatches(int startOldIndex, int startNewIndex, const std::vector<std::string>& oldLines, const std::vector<std::string>& newLines) {
-        int numOldLines = oldLines.size();
-        int numNewLines = newLines.size();
+constexpr int kRegularMode = 0100644;
+constexpr int kExecutableMode = 0100755;
+constexpr int kSymlinkMode = 0120000;
+constexpr int kGitlinkMode = 0160000;
 
-        int oldIndex = startOldIndex;
-        int newIndex = startNewIndex;
+std::string readFileBytes(const fs::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  if (!file) {
+    throw std::runtime_error("unable to read " + path.string());
+  }
+  std::ostringstream buffer;
+  buffer << file.rdbuf();
+  return buffer.str();
+}
 
-        while (oldIndex < numOldLines && newIndex < numNewLines && oldLines[oldIndex] == newLines[newIndex]) {
-            oldIndex++;
-            newIndex++;
-        }
-
-        return {oldIndex, newIndex};
-    }
-
-    int chooseBetterPath(int diagonal, int editDistance, const std::map<int, int>& furtherReachingX) {
-        bool atLeftBoundary = (diagonal == -editDistance);
-        bool atRightBoundary = (diagonal == editDistance);
-
-        // Check bounds first, then access with .at() - keys should exist due to bounds check
-        if (atLeftBoundary) {
-            auto it = furtherReachingX.find(diagonal + 1);
-            return (it != furtherReachingX.end()) ? it->second : 0;
-        }
-
-        if (atRightBoundary) {
-            auto it = furtherReachingX.find(diagonal - 1);
-            return (it != furtherReachingX.end()) ? it->second + 1 : 1;
-        }
-
-        // Both should exist now
-        auto leftIt = furtherReachingX.find(diagonal - 1);
-        auto rightIt = furtherReachingX.find(diagonal + 1);
-
-        int leftValue = (leftIt != furtherReachingX.end()) ? leftIt->second : 0;
-        int rightValue = (rightIt != furtherReachingX.end()) ? rightIt->second : 0;
-
-        if (leftValue < rightValue) {
-            return rightValue;
-        } else {
-            return leftValue + 1;
-        }
-    }
-
-    std::vector<std::string> readLines(const fs::path& path) {
-        std::vector<std::string> lines;
-        std::ifstream file(path);
-        std::string line;
-        while (std::getline(file, line)) {
-            lines.push_back(line);
-        }
-
-        return lines;
-    }
-
-    std::vector<std::string> readBlobLines(const fs::path& gitPath, const std::string& oid) {
-        std::string blobData = ObjectUtils::readObject(gitPath / "objects", oid);
-        auto [type, content] = ObjectUtils::parseObject(blobData);
-
-        if (type != "blob") {
-            throw std::runtime_error("Expected blob, got " + type);
-        }
-
-        std::vector<std::string> lines;
-        std::istringstream stream(content);
-        std::string line;
-        while (std::getline(stream, line)) {
-            lines.push_back(line);
-        }
-
-        return lines;
-    }
-
-    int findPreviousDiagonal(int currentDiagonal, int editDistance, const std::map<int, int>& previousV) {
-        bool atLeftBoundary = (currentDiagonal == -editDistance);
-        bool atRightBoundary = (currentDiagonal == editDistance);
-
-        if (atLeftBoundary) {
-            return currentDiagonal + 1;
-        }
-
-        if (atRightBoundary) {
-            return currentDiagonal - 1;
-        }
-
-        // Check both exist
-        auto leftIt = previousV.find(currentDiagonal - 1);
-        auto rightIt = previousV.find(currentDiagonal + 1);
-
-        int leftValue = (leftIt != previousV.end()) ? leftIt->second : 0;
-        int rightValue = (rightIt != previousV.end()) ? rightIt->second : 0;
-
-        if (leftValue < rightValue) {
-            return currentDiagonal + 1;  // Came from above
-        } else {
-            return currentDiagonal - 1;  // Came from left
-        }
-    }
+std::size_t parseContext(const std::string& value) {
+  if (value.empty() || !std::all_of(value.begin(), value.end(), [](unsigned char c) { return std::isdigit(c); })) {
+    throw OptionError("expects a numerical value");
+  }
+  return static_cast<std::size_t>(std::stoul(value));
+}
 
 }
 
-std::vector<DiffCommand::Hunk> DiffCommand::groupIntoHunks(const std::vector<Edit>& edits, int contextLines) {
-    std::vector<Hunk> hunks;
-    if (edits.empty()) return hunks;
-
-    Hunk currentHunk;
-    currentHunk.oldStart = -1;
-    currentHunk.newStart = -1;
-    currentHunk.oldCount = 0;
-    currentHunk.newCount = 0;
-
-    int consecutiveEquals = 0;
-
-    for (size_t i = 0; i < edits.size(); i++) {
-        const auto& edit = edits[i];
-
-        if (edit.type == DiffCommand::Edit::EQUAL) {
-            consecutiveEquals++;
-
-            // If we have too many context lines, start a new hunk
-            if (consecutiveEquals > 2 * contextLines && !currentHunk.edits.empty()) {
-                // Keep last contextLines in current hunk
-                for (int j = 0; j < contextLines && !currentHunk.edits.empty(); j++) {
-                    currentHunk.edits.pop_back();
-                    if (currentHunk.oldCount > 0) currentHunk.oldCount--;
-                    if (currentHunk.newCount > 0) currentHunk.newCount--;
-                }
-
-                hunks.push_back(currentHunk);
-
-                // Start new hunk
-                currentHunk = Hunk();
-                currentHunk.oldStart = -1;
-                currentHunk.newStart = -1;
-                currentHunk.oldCount = 0;
-                currentHunk.newCount = 0;
-                consecutiveEquals = 0;
-
-                for (int j = contextLines; j > 0 && i - j + 1 < edits.size(); j--) {
-
-                }
-            }
-        } else {
-            consecutiveEquals = 0;
-        }
-
-        if (currentHunk.oldStart == -1) {
-            currentHunk.oldStart = edit.oldLine + 1;
-            currentHunk.newStart = edit.newLine + 1;
-        }
-
-        currentHunk.edits.push_back(edit);
-
-        if (edit.type != DiffCommand::Edit::INSERT) {
-            currentHunk.oldCount++;
-        }
-        if (edit.type != DiffCommand::Edit::DELETE) {
-            currentHunk.newCount++;
-        }
+DiffCommand::DiffCommand() {
+  auto setFormat = [this](OutputFormat value) {
+    return [this, value](const std::optional<std::string>&) { format = value; };
+  };
+  auto setContext = [this](const std::optional<std::string>& value) {
+    if (value) {
+      diffOptions.context = parseContext(*value);
     }
-
-    if (!currentHunk.edits.empty()) {
-        hunks.push_back(currentHunk);
-    }
-
-    return hunks;
+  };
+  addOption(std::make_unique<BoolOption>("", "--cached", &cached, "compare the index with a commit"));
+  addOption(std::make_unique<BoolOption>("", "--staged", &cached, "synonym for --cached"));
+  addOption(std::make_unique<CallbackOption>("-p", "--patch", "generate patch", ArgumentMode::None,
+                                             setFormat(OutputFormat::Patch)));
+  addOption(std::make_unique<CallbackOption>("-u", "", "synonym for -p", ArgumentMode::None,
+                                             setFormat(OutputFormat::Patch)));
+  addOption(std::make_unique<CallbackOption>("-U", "--unified", "generate diffs with <n> lines context",
+                                             ArgumentMode::Optional, setContext, nullptr, "<n>"));
+  addOption(std::make_unique<CallbackOption>("", "--stat", "output diffstat", ArgumentMode::None,
+                                             setFormat(OutputFormat::Stat)));
+  addOption(std::make_unique<CallbackOption>("", "--numstat", "machine friendly --stat", ArgumentMode::None,
+                                             setFormat(OutputFormat::NumStat)));
+  addOption(std::make_unique<CallbackOption>("", "--shortstat", "output only the last line of --stat",
+                                             ArgumentMode::None, setFormat(OutputFormat::ShortStat)));
+  addOption(std::make_unique<CallbackOption>("", "--name-only", "show only names of changed files",
+                                             ArgumentMode::None, setFormat(OutputFormat::NameOnly)));
+  addOption(std::make_unique<CallbackOption>("", "--name-status", "show only names and status of changed files",
+                                             ArgumentMode::None, setFormat(OutputFormat::NameStatus)));
+  addOption(std::make_unique<CallbackOption>("-q", "--quiet", "disable all output of the program", ArgumentMode::None,
+                                             [this](const std::optional<std::string>&) {
+                                               format = OutputFormat::Quiet;
+                                               exitCode = true;
+                                             }));
+  addOption(std::make_unique<BoolOption>("", "--exit-code", &exitCode,
+                                         "exit with 1 if there were differences, 0 otherwise"));
+  addOption(std::make_unique<CallbackOption>(
+      "", "--color", "show colored diff", ArgumentMode::Optional,
+      [this](const std::optional<std::string>& value) {
+        auto when = parseColorWhen(value.value_or("always"));
+        if (!when) {
+          throw std::runtime_error("invalid color value: " + *value);
+        }
+        colorWhen = when;
+      },
+      [this] { colorWhen = ColorWhen::Never; }, "<when>"));
+  addOption(std::make_unique<CallbackOption>("-M", "--find-renames", "detect renames", ArgumentMode::Optional,
+                                             [this](const std::optional<std::string>&) { detectRenames = true; },
+                                             nullptr, "<n>"));
+  addOption(std::make_unique<CallbackOption>("", "--renames", "detect renames", ArgumentMode::None,
+                                             [this](const std::optional<std::string>&) { detectRenames = true; },
+                                             [this] { detectRenames = false; }));
+  addOption(std::make_unique<CallbackOption>("", "--minimal", "produce the smallest possible diff",
+                                             ArgumentMode::None,
+                                             [this](const std::optional<std::string>&) { diffOptions.minimal = true; },
+                                             [this] { diffOptions.minimal = false; }));
+  addOption(std::make_unique<CallbackOption>(
+      "", "--indent-heuristic", "heuristic to shift diff hunk boundaries for easy reading", ArgumentMode::None,
+      [this](const std::optional<std::string>&) { diffOptions.indentHeuristic = true; },
+      [this] { diffOptions.indentHeuristic = false; }));
 }
 
-void DiffCommand::recordEditOperation(
-std::vector<DiffCommand::Edit>& edits,
-int& currentOldIndex,
-int& currentNewIndex,
-int previousOldIndex,
-const std::vector<std::string>& oldLines,
-const std::vector<std::string>& newLines
-) {
-    if  (currentOldIndex == previousOldIndex) {
-        // vertical edge = insert
-        edits.push_back({
-            DiffCommand::Edit::INSERT,
-            newLines[currentNewIndex -1],
-            currentOldIndex,
-            currentNewIndex - 1
-        });
-        currentNewIndex--;
+std::vector<std::string> DiffCommand::pathspecs() const {
+  std::vector<std::string> specs;
+  for (const auto& path : pathArgs) {
+    specs.push_back(toRepoRelative(path));
+  }
+  return specs;
+}
+
+bool DiffCommand::matchesPathspec(const std::string& path, const std::vector<std::string>& specs) const {
+  if (specs.empty()) {
+    return true;
+  }
+  for (const auto& spec : specs) {
+    if (spec.empty() || path == spec) {
+      return true;
+    }
+    if (path.size() > spec.size() && path.compare(0, spec.size(), spec) == 0 && path[spec.size()] == '/') {
+      return true;
+    }
+  }
+  return false;
+}
+
+void DiffCommand::classifyArguments() {
+  RevisionResolver resolver(gitPath);
+  auto resolves = [&](const std::string& revision) {
+    if (revision.find("..") != std::string::npos) {
+      auto dots = revision.find("..");
+      std::string left = revision.substr(0, dots);
+      std::string right = revision.substr(dots + 2);
+      if (!right.empty() && right[0] == '.') {
+        throw std::runtime_error("symmetric difference ranges (A...B) are not supported");
+      }
+      try {
+        resolver.resolveTree(left.empty() ? "HEAD" : left);
+        resolver.resolveTree(right.empty() ? "HEAD" : right);
+        return true;
+      } catch (const std::exception&) {
+        return false;
+      }
+    }
+    try {
+      resolver.resolveTree(revision);
+      return true;
+    } catch (const std::exception&) {
+      return false;
+    }
+  };
+
+  std::vector<std::string> arguments = std::move(revisionArgs);
+  revisionArgs.clear();
+  std::vector<std::string> extraPaths;
+  for (const auto& argument : arguments) {
+    if (extraPaths.empty() && resolves(argument)) {
+      if (!sawDashDash && fs::exists(fs::current_path() / argument)) {
+        throw std::runtime_error("ambiguous argument '" + argument +
+                                 "': both revision and filename\nUse '--' to separate paths from revisions, "
+                                 "like this:\n'git <command> [<revision>...] -- [<file>...]'");
+      }
+      revisionArgs.push_back(argument);
+      continue;
+    }
+    if (sawDashDash) {
+      throw std::runtime_error("bad revision '" + argument + "'");
+    }
+    if (!fs::exists(fs::symlink_status(fs::current_path() / argument))) {
+      throw std::runtime_error("ambiguous argument '" + argument +
+                               "': unknown revision or path not in the working tree.\nUse '--' to separate paths "
+                               "from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'");
+    }
+    extraPaths.push_back(argument);
+  }
+  pathArgs.insert(pathArgs.begin(), extraPaths.begin(), extraPaths.end());
+}
+
+std::map<std::string, TreeEntry> DiffCommand::readTree(const std::string& revision) const {
+  RevisionResolver resolver(gitPath);
+  return flattenTree(*database, resolver.resolveTree(revision));
+}
+
+std::map<std::string, DiffCommand::Side> DiffCommand::indexSides() const {
+  std::map<std::string, Side> sides;
+  Index index(gitPath, rootPath);
+  for (const auto& [path, entry] : index.getEntries()) {
+    Side side;
+    side.present = true;
+    side.oid = entry.oid;
+    side.mode = static_cast<int>(entry.mode);
+    sides[path] = side;
+  }
+  return sides;
+}
+
+std::optional<DiffCommand::Side> DiffCommand::worktreeSide(const std::string& path, int indexMode) const {
+  fs::path full = rootPath / path;
+  struct stat info {};
+  if (lstat(full.c_str(), &info) != 0) {
+    return std::nullopt;
+  }
+
+  Side side;
+  side.present = true;
+  side.fromWorktree = true;
+  side.worktreePath = path;
+  if (S_ISLNK(info.st_mode)) {
+    side.mode = kSymlinkMode;
+  } else if (S_ISREG(info.st_mode)) {
+    bool trustExecutable = config ? config->getBool("core.filemode").value_or(true) : true;
+    if (!trustExecutable && (indexMode == kRegularMode || indexMode == kExecutableMode)) {
+      side.mode = indexMode;
     } else {
-        // horizontal edge = delete
-        edits.push_back({
-            DiffCommand::Edit::DELETE,
-            oldLines[currentOldIndex - 1],
-            currentOldIndex - 1,
-            currentNewIndex
-        });
-        currentOldIndex--;
+      side.mode = (info.st_mode & S_IXUSR) ? kExecutableMode : kRegularMode;
     }
+  } else {
+    return std::nullopt;
+  }
+  side.oid = ObjectUtils::hashObject("blob", readWorktreeContent(side));
+  return side;
 }
 
-void DiffCommand::recordMatchingLines(
-    std::vector<DiffCommand::Edit>& edits,
-    int& currentOldIndex,
-    int& currentNewIndex,
-    int targetOldIndex,
-    int targetNewIndex,
-    const std::vector<std::string>& oldLines
-    )
-{
-    while (currentOldIndex > targetOldIndex && currentNewIndex > targetNewIndex) {
-        edits.push_back({
-            DiffCommand::Edit::EQUAL,
-            oldLines[currentOldIndex - 1],
-            currentOldIndex - 1,
-            currentNewIndex -1
-        });
-        currentOldIndex--;
-        currentNewIndex--;
+std::vector<DiffCommand::FilePair> DiffCommand::collectPairs() {
+  classifyArguments();
+  auto specs = pathspecs();
+
+  auto filter = [&](std::map<std::string, Side> sides) {
+    for (auto it = sides.begin(); it != sides.end();) {
+      it = matchesPathspec(it->first, specs) ? std::next(it) : sides.erase(it);
     }
+    return sides;
+  };
+
+  auto worktreeFor = [&](const std::map<std::string, Side>& index) {
+    std::map<std::string, Side> sides;
+    for (const auto& [path, side] : index) {
+      if (side.mode == kGitlinkMode) {
+        continue;
+      }
+      if (auto worktree = worktreeSide(path, side.mode)) {
+        sides[path] = *worktree;
+      }
+    }
+    return sides;
+  };
+
+  auto headOrEmpty = [&]() {
+    if (Refs(gitPath).getHeadCommit().empty()) {
+      return std::map<std::string, Side>{};
+    }
+    return diff::sidesFromTree(readTree("HEAD"));
+  };
+
+  std::vector<FilePair> pairs;
+  bool renamesApply = false;
+  if (revisionArgs.empty()) {
+    if (cached) {
+      pairs = diff::pairUp(filter(headOrEmpty()), filter(indexSides()));
+      renamesApply = true;
+    } else {
+      auto index = filter(indexSides());
+      pairs = diff::pairUp(index, worktreeFor(index));
+    }
+  } else if (revisionArgs.size() == 1 && revisionArgs[0].find("..") != std::string::npos) {
+    const std::string& range = revisionArgs[0];
+    auto dots = range.find("..");
+    std::string left = range.substr(0, dots);
+    std::string right = range.substr(dots + 2);
+    pairs = diff::pairUp(filter(diff::sidesFromTree(readTree(left.empty() ? "HEAD" : left))),
+                   filter(diff::sidesFromTree(readTree(right.empty() ? "HEAD" : right))));
+    renamesApply = true;
+  } else if (revisionArgs.size() == 1) {
+    auto tree = filter(diff::sidesFromTree(readTree(revisionArgs[0])));
+    if (cached) {
+      pairs = diff::pairUp(tree, filter(indexSides()));
+    } else {
+      pairs = diff::pairUp(tree, worktreeFor(filter(indexSides())));
+    }
+    renamesApply = true;
+  } else if (revisionArgs.size() == 2) {
+    pairs = diff::pairUp(filter(diff::sidesFromTree(readTree(revisionArgs[0]))), filter(diff::sidesFromTree(readTree(revisionArgs[1]))));
+    renamesApply = true;
+  } else {
+    throw std::runtime_error("usage: gitty diff [<options>] [<commit> [<commit>]] [--] [<path>...]");
+  }
+
+  if (renamesApply && detectRenames) {
+    diff::detectExactRenames(pairs);
+  }
+  diff::sortPairs(pairs);
+  return pairs;
 }
 
-
-DiffCommand::DiffResult DiffCommand::myersCore(const std::vector<std::string>& oldLines, std::vector<std::string>& newLines) {
-    int numOldLines = oldLines.size();
-    int numNewLines = newLines.size();
-    int maxPossibleEdits = numOldLines + numNewLines;
-
-    std::map<int, int> furthestReachingX;
-    std::map<int, std::map<int, int>> editDistanceHistory;
-
-    furthestReachingX[-1] = -1;
-    furthestReachingX[1] = 0;
-
-    for (int editDistance = 0; editDistance <= maxPossibleEdits; editDistance++) {
-        for (int diagonal = -editDistance; diagonal <= editDistance; diagonal += 2) {
-
-            int oldIndex = chooseBetterPath(diagonal, editDistance, furthestReachingX);
-            int newIndex = oldIndex - diagonal;
-
-            auto [finalOldIndex, finalNewIndex] = extentThroughMatches(oldIndex, newIndex, oldLines, newLines);
-
-            furthestReachingX[diagonal] = finalOldIndex;
-
-            if (finalOldIndex >= numOldLines && finalNewIndex >= numNewLines) {
-                editDistanceHistory[editDistance] = furthestReachingX;
-                return {editDistance, editDistanceHistory};
-            }
-        }
-        editDistanceHistory[editDistance] = furthestReachingX;
-    }
-
-    return {maxPossibleEdits, editDistanceHistory};
-}
-
-std::vector<DiffCommand::Edit> DiffCommand::myersDiff(const std::vector<std::string>& oldLines, std::vector<std::string>& newLines) {
-    auto result = myersCore(oldLines, newLines);
-    std::vector<Edit> edits;
-
-    int currentOldIndex = oldLines.size();
-    int currentNewIndex = newLines.size();
-
-    for (int editDistance = result.editDistance; editDistance > 0; editDistance--) {
-        auto& currentV   = result.editDistanceHistory[editDistance];
-        auto& previousV  = result.editDistanceHistory[editDistance - 1];
-
-        int currentDiagonal  = currentOldIndex - currentNewIndex;
-        int previousDiagonal = findPreviousDiagonal(currentDiagonal, editDistance, previousV);
-
-        int previousOldIndex = previousV[previousDiagonal];
-        int previousNewIndex = previousOldIndex - previousDiagonal;
-
-        recordMatchingLines(edits, currentOldIndex, currentNewIndex, previousOldIndex, previousNewIndex, oldLines);
-
-        if (editDistance > 0) {
-            recordEditOperation(edits, currentOldIndex, currentNewIndex, previousOldIndex, oldLines, newLines);
-        }
-    }
-
-    recordMatchingLines(edits, currentOldIndex, currentNewIndex, 0, 0, oldLines);
-
-    std::reverse(edits.begin(), edits.end());
-
-    return edits;
-}
-
-std::vector<DiffCommand::Edit> DiffCommand::characterDiff(
-    const std::vector<std::string>& oldStr,
-    const std::vector<std::string>& newStr
-) {
-    if (oldStr.empty() || newStr.empty()) {
-        return {};
-    }
-
-    std::vector<std::string> oldChars;
-    std::vector<std::string> newChars;
-
-    for (char c : oldStr[0]) {
-        oldChars.push_back(std::string(1, c));
-    }
-
-    for (char c : newStr[0]) {
-        newChars.push_back(std::string(1, c));
-    }
-
-    return myersDiff(oldChars, newChars);
-}
-
-void DiffCommand::printUnifiedDiff(
-    const std::vector<Edit>& edits,
-    const std::string& indexFileName,
-    const std::string& workspaceFileName
-) {
-    if (edits.empty()) {
-        return;
-    }
-
-    bool hasChanges = std::any_of(edits.begin(), edits.end(),
-        [](const Edit& e) { return e.type != Edit::EQUAL; });
-    if (!hasChanges) {
-        return;
-    }
-
-    std::cout << "--- a/" << indexFileName << std::endl;
-    std::cout << "+++ b/" << workspaceFileName << std::endl;
-
-    auto hunks = groupIntoHunks(edits, 3);
-
-    for (const auto& hunk : hunks) {
-        std::cout << "@@ -" << hunk.oldStart << "," << hunk.oldCount << " +" << hunk.newStart << "," << hunk.newCount << " @@" << std::endl;
-
-        for (const auto& edit : hunk.edits) {
-            switch (edit.type) {
-                case Edit::EQUAL:
-                    std::cout << " " << edit.line << std::endl;
-                    break;
-                case Edit::DELETE:
-                    std::cout << "-" << edit.line << std::endl;
-                    break;
-                case Edit::INSERT:
-                    std::cout << "+" << edit.line << std::endl;
-                    break;
-            }
-        }
-    }
+std::string DiffCommand::readWorktreeContent(const Side& side) const {
+  fs::path full = rootPath / side.worktreePath;
+  if (side.mode == kSymlinkMode) {
+    return fs::read_symlink(full).string();
+  }
+  return readFileBytes(full);
 }
 
 int DiffCommand::execute() {
-    if (positionalArgs.empty()) {
-        std::cerr << "usage: diff <file>" << std::endl;
-        return 1;
-    }
+  revisionArgs = argumentsBeforeSeparator();
+  pathArgs = argumentsAfterSeparator();
+  sawDashDash = sawSeparator();
+  database = std::make_unique<Database>(dbPath);
+  std::vector<FilePair> pairs = collectPairs();
 
-    std::string filepath = positionalArgs[0];
+  if (format == OutputFormat::Quiet) {
+    return pairs.empty() ? 0 : 1;
+  }
 
-    try {
-        Index index(gitPath);
-        auto entries = index.getEntries();
+  diff::OutputOptions outputOptions;
+  outputOptions.diff = diffOptions;
+  outputOptions.color = OutputSettings::useColor(config.get(), "diff", colorWhen);
+  diff::Writer writer(*database, outputOptions, [this](const Side& side) { return readWorktreeContent(side); });
+  std::ostringstream out;
+  switch (format) {
+    case OutputFormat::Patch:
+      for (const auto& pair : pairs) {
+        writer.writePatch(out, pair);
+      }
+      break;
+    case OutputFormat::Stat:
+      writer.writeStat(out, pairs, true);
+      break;
+    case OutputFormat::ShortStat:
+      writer.writeStat(out, pairs, false);
+      break;
+    case OutputFormat::NumStat:
+      writer.writeNumStat(out, pairs);
+      break;
+    case OutputFormat::NameOnly:
+      writer.writeNames(out, pairs, false);
+      break;
+    case OutputFormat::NameStatus:
+      writer.writeNames(out, pairs, true);
+      break;
+    case OutputFormat::Quiet:
+      break;
+  }
 
-        if (entries.find(filepath) == entries.end()) {
-            std::cerr << "error: file '" << filepath << "' not in index" << std::endl;
-            return 1;
-        }
-
-        // Get indexed version (what's committed)
-        std::string oid = entries.at(filepath).oid;
-        auto indexLines = readBlobLines(gitPath, oid);
-
-        // Get workspace version (current file)
-        fs::path workspacePath = rootPath / filepath;
-        auto workspaceLines = readLines(workspacePath);
-
-        // Run Myers diff
-        auto edits = myersDiff(indexLines, workspaceLines);
-
-        // Print the diff
-        printUnifiedDiff(edits, filepath, filepath);
-
-        return 0;
-
-    } catch (const std::exception& e) {
-        std::cerr << "error: " << e.what() << std::endl;
-        return 1;
-    }
+  std::string text = out.str();
+  if (!text.empty()) {
+    setupPager("diff");
+    std::cout << text;
+    std::cout.flush();
+  }
+  return exitCode && !pairs.empty() ? 1 : 0;
 }

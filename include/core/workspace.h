@@ -2,52 +2,56 @@
 #define WORKSPACE_H
 
 #include <filesystem>
+#include <functional>
+#include <optional>
 #include <string>
+#include <sys/stat.h>
 #include <vector>
-
 
 namespace fs = std::filesystem;
 
-/**
- * Represents the working directory (workspace) of a Git Repository.
- *
- * Provides file system operations for reading files, listing directories
- * contents, and getting file metadata. Ignoring git internals (.git/)
- * and hidden files (starting with '.').
- */
+class Index;
+class IgnoreRules;
+
+enum class UntrackedMode {
+  No,
+  Normal,
+  All
+};
+
+struct UntrackedScan {
+  std::vector<std::string> untracked;
+  std::vector<std::string> ignored;
+};
+
 class Workspace {
+  public:
+    using ExcludeFilter = std::function<bool(const std::string& path, bool isDirectory)>;
+
   private:
     fs::path pathname;
 
-    /**
-     * Recursively lists all regular files under a directory.
-     * Ignores .git directory, hidden files, and symlinks.
-     * Returns paths relative to workspace root.
-     */
-    std::vector<fs::path> listFilesRecursively(const fs::path& dir) const;
+    void collectFiles(const std::string& directory, const ExcludeFilter& exclude, std::vector<std::string>& out) const;
+    void scanDirectory(const std::string& directory, const Index& index, IgnoreRules& rules, UntrackedMode mode,
+                       bool showIgnored, bool insideIgnored, UntrackedScan& out) const;
 
   public:
     explicit Workspace(const fs::path& path);
 
-    /**
-     * Lists all files in workspace, recursively.
-     *
-     * Scans entire working directory tree, excluding .git and hidden files.
-     * returns paths sorted alphabetically (matching git's behaviour).
-     *
-     * @return Vector of relative file paths as strings
-     */
+    const fs::path& getRoot() const { return pathname; }
+
+    static bool isNestedRepository(const fs::path& directory);
+    static std::vector<std::string> listDirectory(const fs::path& directory);
+
     std::vector<std::string> listFiles() const;
+    std::vector<std::string> listFiles(const std::string& directory, const ExcludeFilter& exclude = nullptr) const;
 
-    /**
-     * Reads file contents (maybe, if you ask nicely).
-     */
     std::string readFile(const std::string& path) const;
-
-    /**
-     * Gets file status (type, permissions, etc.).
-     */
+    std::string hashFile(const std::string& path) const;
     fs::file_status statFile(const std::string& path) const;
+    std::optional<struct stat> lstatFile(const std::string& path) const;
+
+    UntrackedScan findUntracked(const Index& index, IgnoreRules& rules, UntrackedMode mode, bool showIgnored) const;
 };
 
 #endif

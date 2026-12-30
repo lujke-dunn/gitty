@@ -21,7 +21,9 @@ LockError::LockError(const fs::path& lockPath)
 
 LockFile::LockFile(const fs::path& target)
   : targetPath(target), lockPath(lockPathFor(target)), descriptor(-1) {
-  fs::create_directories(targetPath.parent_path());
+  if (!targetPath.parent_path().empty()) {
+    fs::create_directories(targetPath.parent_path());
+  }
   descriptor = ::open(lockPath.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
   if (descriptor >= 0) {
     return;

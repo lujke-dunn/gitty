@@ -1,213 +1,309 @@
-#include "../../include/core/git_protocol.h"
-#include <curl/curl.h>
-#include <sstream> 
-#include <iomanip>
-#include <stdexcept> 
-#include <iostream> 
-#include <fstream>
+#include "core/git_protocol.h"
+#include "core/object_util.h"
 
-static size_t writeCallback(void* contents, size_t size, size_t nmemb, void* userp) {
-  size_t totalSize = size * nmemb;
-  std::string* response = static_cast<std::string*>(userp);
-  response->append(static_cast<char*>(contents), totalSize); 
-  return totalSize;
+RemoteError::RemoteError(const std::string& message) : std::runtime_error(message) {}
+
+namespace protocol {
+  bool isZeroOid(const std::string& oid) {
+    return oid.empty() || oid.find_first_not_of('0') == std::string::npos;
+  }
 }
 
-GitProtocol::GitProtocol() : authToken(""), username("") {}
+namespace {
+  constexpr char kBandData = 1;
+  constexpr char kBandProgress = 2;
+  constexpr char kBandError = 3;
+  constexpr std::string_view kPeeledSuffix = "^{}";
 
-GitProtocol::GitProtocol(const std::string& token, const std::string& username) : authToken(token), username(username) {}
+  bool startsWith(std::string_view text, std::string_view prefix) {
+    return text.substr(0, prefix.size()) == prefix;
+  }
 
-std::string GitProtocol::httpGet(const std::string& url) {
-    CURL* curl = curl_easy_init();
-    if (!curl) {
-        throw std::runtime_error("Failed to initialize CURL");
+  void throwIfError(const std::string& line) {
+    if (startsWith(line, "ERR ")) {
+      throw RemoteError("remote error: " + line.substr(4));
     }
-    
-    std::string response;
-    
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCallback);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "gitty/1.0");
-    
-    // Set up headers for Git protocol
-    struct curl_slist* headers = nullptr;
-    headers = curl_slist_append(headers, "Accept: application/x-git-receive-pack-advertisement");
-    
-    if (!authToken.empty()) {
-      curl_easy_setopt(curl, CURLOPT_USERNAME, username.c_str()); 
-      curl_easy_setopt(curl, CURLOPT_PASSWORD, authToken.c_str()); 
-    }
-    
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    
-    CURLcode res = curl_easy_perform(curl);
-    
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
-    
-    if (res != CURLE_OK) {
-        throw std::runtime_error(std::string("HTTP GET failed: ") + curl_easy_strerror(res));
-    }
-    
-    return response;
+  }
 }
 
-std::string GitProtocol::httpPost(const std::string& url,
-                                  const std::string& data,
-                                  const std::string& contentType) {
-    CURL* curl = curl_easy_init();
-    if (!curl) {
-        throw std::runtime_error("Failed to initialize CURL");
+Capabilities Capabilities::parse(std::string_view text) {
+  Capabilities capabilities;
+  size_t position = 0;
+  while (position < text.size()) {
+    size_t end = text.find_first_of(" \n", position);
+    if (end == std::string_view::npos) {
+      end = text.size();
     }
-    
-    std::string response;
-    
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_POST, 1L);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data.c_str());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, data.length());
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCallback);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "gitty/1.0");
-    
-    // Set up headers
-    struct curl_slist* headers = nullptr;
-    std::string contentTypeHeader = "Content-Type: " + contentType;
-    headers = curl_slist_append(headers, contentTypeHeader.c_str());
-    headers = curl_slist_append(headers, "Accept: application/x-git-receive-pack-result");
-    
-    if (!authToken.empty()) {
-    curl_easy_setopt(curl, CURLOPT_USERNAME, username.c_str());
-    curl_easy_setopt(curl, CURLOPT_PASSWORD, authToken.c_str());
-         }
-    
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    
-    CURLcode res = curl_easy_perform(curl);
-    
-    long httpCode = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode); 
-
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
-    if (res != CURLE_OK) {
-        throw std::runtime_error(std::string("HTTP POST failed: ") + curl_easy_strerror(res));
+    std::string_view token = text.substr(position, end - position);
+    if (!token.empty()) {
+      size_t equals = token.find('=');
+      if (equals == std::string_view::npos) {
+        capabilities.entries.emplace_back(std::string(token), "");
+      } else {
+        capabilities.entries.emplace_back(std::string(token.substr(0, equals)), std::string(token.substr(equals + 1)));
+      }
     }
-    
-    return response;
+    position = end + 1;
+  }
+  return capabilities;
 }
 
-std::vector<std::string> GitProtocol::parsePktLines(const std::string& data) {
-  std::vector<std::string> lines; 
-  size_t pos = 0; 
+bool Capabilities::has(std::string_view name) const {
+  for (const auto& entry : entries) {
+    if (entry.first == name) {
+      return true;
+    }
+  }
+  return false;
+}
 
-  while (pos < data.length()) {
-    if (pos + 4 > data.length()) break; 
+std::optional<std::string> Capabilities::value(std::string_view name) const {
+  for (const auto& entry : entries) {
+    if (entry.first == name) {
+      return entry.second;
+    }
+  }
+  return std::nullopt;
+}
 
-    std::string lenStr = data.substr(pos, 4); 
-    size_t len = std::stoul(lenStr, nullptr, 16); 
-    pos += 4; 
+std::optional<std::string> RefAdvertisement::find(const std::string& name) const {
+  for (const auto& ref : refs) {
+    if (ref.name == name) {
+      return ref.oid;
+    }
+  }
+  return std::nullopt;
+}
 
-    if (len == 0) {
-      lines.push_back(""); 
+void readServiceHeader(PktLineReader& reader, const std::string& service) {
+  pktline::Packet first = reader.expectNext();
+  if (!first.isData()) {
+    throw ProtocolError("invalid server response; expected service header, got flush packet");
+  }
+  std::string line = first.text();
+  throwIfError(line);
+  if (line != "# service=" + service) {
+    throw ProtocolError("invalid server response; got '" + line + "'");
+  }
+  while (true) {
+    auto packet = reader.next();
+    if (!packet || packet->isFlush()) {
+      return;
+    }
+    if (packet->isData()) {
+      reader.pushBack(*packet);
+      return;
+    }
+  }
+}
+
+RefAdvertisement parseRefAdvertisement(PktLineReader& reader) {
+  RefAdvertisement advertisement;
+  bool first = true;
+
+  while (true) {
+    auto packet = reader.next();
+    if (!packet || packet->isFlush()) {
+      break;
+    }
+    if (!packet->isData()) {
+      throw ProtocolError("unexpected special packet in ref advertisement");
+    }
+
+    std::string line = packet->payload;
+    if (!line.empty() && line.back() == '\n') {
+      line.pop_back();
+    }
+    throwIfError(line);
+
+    if (first && line == "version 1") {
+      continue;
+    }
+    if (first && line == "version 2") {
+      throw ProtocolError("protocol v2 is not supported by this client");
+    }
+    if (startsWith(line, "shallow ")) {
       continue;
     }
 
-    if (len < 4) break; 
-
-    size_t dataLen = len - 4;
-    if (pos + dataLen > data.length()) break;
-
-    std::string line = data.substr(pos, dataLen); 
-    pos += dataLen; 
-
-    if (!line.empty() && line.back() == '\n') {
-      line.pop_back(); 
+    std::string refPart = line;
+    size_t nul = line.find('\0');
+    if (nul != std::string::npos) {
+      refPart = line.substr(0, nul);
+      if (first) {
+        advertisement.capabilities = Capabilities::parse(std::string_view(line).substr(nul + 1));
+      }
     }
+    first = false;
 
-    lines.push_back(line); 
+    size_t space = refPart.find(' ');
+    if (space != ObjectUtils::kHexOidLength || !ObjectUtils::isFullOid(refPart.substr(0, space))) {
+      throw ProtocolError("protocol error: unexpected ref advertisement line '" + refPart + "'");
+    }
+    std::string oid = refPart.substr(0, space);
+    std::string name = refPart.substr(space + 1);
+
+    if (name == "capabilities^{}") {
+      continue;
+    }
+    if (name.size() > kPeeledSuffix.size() && name.compare(name.size() - kPeeledSuffix.size(), kPeeledSuffix.size(), kPeeledSuffix) == 0) {
+      std::string base = name.substr(0, name.size() - kPeeledSuffix.size());
+      if (!advertisement.refs.empty() && advertisement.refs.back().name == base) {
+        advertisement.refs.back().peeled = oid;
+      }
+      continue;
+    }
+    advertisement.refs.push_back({name, oid, ""});
   }
 
-  return lines; 
+  return advertisement;
 }
 
-std::string GitProtocol::createPktLine(const std::string& data) {
-  if (data.empty()) {
-    return "0000"; // flush packet
-  }
+RemoteProgressWriter::RemoteProgressWriter(std::ostream& stream) : out(stream) {}
 
-  size_t len = 4 + data.length(); 
-
-  std::stringstream ss; 
-  ss << std::hex << std::setw(4) << std::setfill('0') << len;
-  ss << data;
-
-  return ss.str(); 
+RemoteProgressWriter::~RemoteProgressWriter() {
+  finish();
 }
 
-std::map<std::string, std::string> GitProtocol::discoverRefs(const std::string& url) {
-  std::string response = httpGet(url); 
-  std::map<std::string, std::string> refs; 
-
-  auto lines = parsePktLines(response); 
-
-  for (const auto& line : lines) {
-    if (line.empty()) continue; 
-
-    if (line.find("# service=") == 0) continue;
-
-    // <oid> <refname>\0<capabilities> or <oid> <refname>
-
-    size_t spacePos = line.find(' '); 
-    if (spacePos == std::string::npos) continue; 
-
-    std::string oid  = line.substr(0, spacePos); 
-    std::string rest = line.substr(spacePos + 1); 
-
-    size_t nullPos = rest.find('\0'); 
-    std::string refname = (nullPos != std::string::npos) ? rest.substr(0, nullPos) : rest;
-
-    refs[refname] = oid; 
-  }
-
-  return refs; 
-}
-
-void GitProtocol::sendPack(const std::string& url, 
-                           const std::string& refName,
-                           const std::string& oldOid, 
-                           const std::string& newOid, 
-                           const std::string& packData) {
-  std::stringstream request; 
-
-  std::string command = oldOid + " " + newOid + " " + refName;
-  command +=  '\0';
-  command += " report-status side-band-64k\n"; 
-  request  << createPktLine(command); 
-  request  << createPktLine(""); 
-  request  << packData; 
-
-  std::string requestData = request.str(); 
-  
-  std::string postUrl = url; 
-  size_t pos = postUrl.find("/info/"); 
-  if (pos != std::string::npos) {
-    postUrl = postUrl.substr(0, pos); 
-  }
-
-  postUrl = postUrl + "/git-receive-pack";
-
-  std::string response = httpPost(postUrl, requestData, "application/x-git-receive-pack-request");
-
-  auto lines = parsePktLines(response); 
-
-  for (const auto& line : lines) {
-    if (line.empty()) continue; 
-
-    if (line.find("ng ") == 0) {
-      throw std::runtime_error("Push rejected: " + line); 
+void RemoteProgressWriter::write(std::string_view text) {
+  for (char c : text) {
+    if (atLineStart) {
+      out << "remote: ";
+      atLineStart = false;
+    }
+    out << c;
+    if (c == '\n' || c == '\r') {
+      atLineStart = true;
     }
   }
+  out.flush();
+}
 
+void RemoteProgressWriter::finish() {
+  if (!atLineStart) {
+    out << '\n';
+    atLineStart = true;
+  }
+  out.flush();
+}
+
+SidebandDemuxer::SidebandDemuxer(Sink data, Sink progress) : dataSink(std::move(data)), progressSink(std::move(progress)) {}
+
+void SidebandDemuxer::feed(const pktline::Packet& packet) {
+  if (!packet.isData() || packet.payload.empty()) {
+    return;
+  }
+  std::string_view body = std::string_view(packet.payload).substr(1);
+  switch (packet.payload[0]) {
+    case kBandData:
+      if (dataSink) dataSink(body);
+      return;
+    case kBandProgress:
+      if (progressSink) progressSink(body);
+      return;
+    case kBandError: {
+      std::string message(body);
+      while (!message.empty() && (message.back() == '\n' || message.back() == '\r')) {
+        message.pop_back();
+      }
+      throw RemoteError("remote error: " + message);
+    }
+    default:
+      throw ProtocolError("protocol error: bad band #" + std::to_string(static_cast<unsigned char>(packet.payload[0])));
+  }
+}
+
+void SidebandDemuxer::run(PktLineReader& reader) {
+  while (true) {
+    auto packet = reader.next();
+    if (!packet || packet->isFlush()) {
+      return;
+    }
+    feed(*packet);
+  }
+}
+
+std::string readSidebandData(PktLineReader& reader, const SidebandDemuxer::Sink& progress) {
+  std::string data;
+  SidebandDemuxer demuxer([&data](std::string_view chunk) { data.append(chunk); }, progress);
+  demuxer.run(reader);
+  return data;
+}
+
+const RefStatus* ReportStatus::find(const std::string& refName) const {
+  for (const auto& status : refs) {
+    if (status.refName == refName) {
+      return &status;
+    }
+  }
+  return nullptr;
+}
+
+ReportStatus parseReportStatus(PktLineReader& reader) {
+  ReportStatus report;
+  pktline::Packet first = reader.expectNext();
+  std::string unpackLine = first.text();
+  throwIfError(unpackLine);
+  if (!first.isData() || !startsWith(unpackLine, "unpack ")) {
+    throw ProtocolError("protocol error: expected 'unpack' status, got '" + unpackLine + "'");
+  }
+  std::string unpackResult = unpackLine.substr(7);
+  report.unpackOk = unpackResult == "ok";
+  if (!report.unpackOk) {
+    report.unpackError = unpackResult;
+  }
+
+  while (true) {
+    auto packet = reader.next();
+    if (!packet || packet->isFlush()) {
+      break;
+    }
+    std::string line = packet->text();
+    if (startsWith(line, "ok ")) {
+      report.refs.push_back({line.substr(3), true, ""});
+    } else if (startsWith(line, "ng ")) {
+      std::string rest = line.substr(3);
+      size_t space = rest.find(' ');
+      RefStatus status;
+      status.ok = false;
+      if (space == std::string::npos) {
+        status.refName = rest;
+        status.reason = "failed";
+      } else {
+        status.refName = rest.substr(0, space);
+        status.reason = rest.substr(space + 1);
+      }
+      report.refs.push_back(status);
+    } else if (startsWith(line, "option ")) {
+      continue;
+    } else {
+      throw ProtocolError("protocol error: invalid ref status from remote: " + line);
+    }
+  }
+  return report;
+}
+
+std::string buildReceivePackRequest(const std::vector<RefUpdate>& updates,
+                                    const std::vector<std::string>& capabilities,
+                                    const std::optional<std::string>& packData) {
+  std::string request;
+  bool first = true;
+  for (const auto& update : updates) {
+    std::string command = update.oldOid + " " + update.newOid + " " + update.refName;
+    if (first) {
+      command.push_back('\0');
+      for (size_t i = 0; i < capabilities.size(); ++i) {
+        if (i > 0) command.push_back(' ');
+        command += capabilities[i];
+      }
+      first = false;
+    }
+    command.push_back('\n');
+    request += pktline::encode(command);
+  }
+  request += pktline::flush();
+  if (packData) {
+    request += *packData;
+  }
+  return request;
 }

@@ -1,112 +1,110 @@
 #ifndef GIT_PROTOCOL_H
 #define GIT_PROTOCOL_H
 
+#include "core/pkt_line.h"
+#include <functional>
+#include <optional>
+#include <ostream>
 #include <string>
-#include <map>
-#include <vector> 
+#include <string_view>
+#include <utility>
+#include <vector>
 
-/**
- * Interface for git's http protocol for posting to remote repos.
- *
- * Handles the http based git protocol which is used by remote repo services like gh, and azure.
- * The flow has two distinct steps.
- *  1. discoverRefs() where we query the remotes for the current branch states
- *  2. sendPack() where we send updates and pack data to the remote
- *
- *  In order to pack the data we use pkt-line format where the packets are prefixed by 4 hex digits indicating the packets length.
- *  This also handles the authentication for services like gh via username/token for now...
- *  TODO add more authentication methods.
- */
-class GitProtocol {
-  private: 
-    std::string authToken; // auth token provided by service (e.g. gh personal access token)
-    std::string username;  // username for authentication
+class RemoteError : public std::runtime_error {
+  public:
+    explicit RemoteError(const std::string& message);
+};
 
-    /**
-     * Performs HTTP GET request with git protocol headers.
-     * Includes authentication if token is set.
-     *
-     * @param url the remotes url
-     * @return
-     */
-    std::string httpGet(const std::string& url);
+namespace protocol {
+  inline const std::string kZeroOid(40, '0');
+  bool isZeroOid(const std::string& oid);
+}
 
-    /**
-     * Performs HTTP POST request with specified content type.
-     * Used for sending pack data to remote.
-     *
-     * @param url
-     * @param data
-     * @param contentType
-     * @return
-     */
-    std::string httpPost(const std::string& url, const std::string& data, const std::string& contentType);
-
-    /**
-     * Parses git pkt-line format into individual lines.
-     *
-     * pkt-line format: 4-hex digits (packet length) + data.
-     * iff packet length is "0000" it is a flush packet (end of section).
-     *
-     * @param data
-     * @return
-     */
-    std::vector<std::string> parsePktLines(const std::string& data);
-
-    /**
-     * Creates a pkt-line formatted packet.
-     *
-     * @param data packet data
-     * @return 4-hex-digit length prefix + data
-     */
-    std::string createPktLine(const std::string& data); 
+class Capabilities {
+  private:
+    std::vector<std::pair<std::string, std::string>> entries;
 
   public:
-    /** Creates GitProtocol without authentication */
-    GitProtocol();
+    static Capabilities parse(std::string_view text);
 
-    /**
-     * Creates GitProtocol with auth credentials.
-     *
-     * @param token auth token (e.g. gh PAT)
-     * @param username for authentication
-     */
-    GitProtocol(const std::string& token, const std::string& username);
+    bool has(std::string_view name) const;
+    std::optional<std::string> value(std::string_view name) const;
+    const std::vector<std::pair<std::string, std::string>>& all() const { return entries; }
+    bool empty() const { return entries.empty(); }
+};
 
-    /**
-     * Discovers remote repository references (branches/tags).
-     *
-     * Queries the remote's /info/refs endpoint to get current state of all refs.
-     * Returning a map of ref names to their current commit oids
-     *
-     * This query must be made before pushing to know the current commit hash of the target branch,
-     * as git's push protocol requires specifying both old and new oids to prevent race conditions and stopping
-     * unneccessary pushes.
-     *
-     * @param url to repository (e.g. https://github.com/lujke-dunn/gitty.git/info/refs?service=git-recieve-pack)
-     * @return map of ref names (e.g. "refs/heads/master") to commit oids
-     */
-    std::map<std::string, std::string> discoverRefs(const std::string& url);
+struct AdvertisedRef {
+  std::string name;
+  std::string oid;
+  std::string peeled;
+};
 
-    /**
-     * Sends a pack file to update a remote reference
-     *
-     * Implements Git's recieve-pack protocol to push commits to a remote.
-     * sends a command which specifies the old and new oid transition for a ref with the pack data,
-     * which contains the objects to transfer.
-     *
-     * @param url for the repository (just the base url)
-     * @param refName is the reference to update
-     * @param oldOid the current oid on the remote
-     * @param newOid the new proposed oid to push to the remote
-     * @param packData the binary pack file containing objects to be pushed
-     */
-    void sendPack(const std::string& url,
-                  const std::string& refName, 
-                  const std::string& oldOid,
-                  const std::string& newOid, 
-                  const std::string& packData
-    ); 
-}; 
+struct RefAdvertisement {
+  std::vector<AdvertisedRef> refs;
+  Capabilities capabilities;
+
+  std::optional<std::string> find(const std::string& name) const;
+};
+
+void readServiceHeader(PktLineReader& reader, const std::string& service);
+RefAdvertisement parseRefAdvertisement(PktLineReader& reader);
+
+class RemoteProgressWriter {
+  private:
+    std::ostream& out;
+    bool atLineStart = true;
+
+  public:
+    explicit RemoteProgressWriter(std::ostream& stream);
+    ~RemoteProgressWriter();
+
+    void write(std::string_view text);
+    void finish();
+};
+
+class SidebandDemuxer {
+  public:
+    using Sink = std::function<void(std::string_view)>;
+
+  private:
+    Sink dataSink;
+    Sink progressSink;
+
+  public:
+    SidebandDemuxer(Sink data, Sink progress);
+
+    void feed(const pktline::Packet& packet);
+    void run(PktLineReader& reader);
+};
+
+std::string readSidebandData(PktLineReader& reader, const SidebandDemuxer::Sink& progress);
+
+struct RefStatus {
+  std::string refName;
+  bool ok = false;
+  std::string reason;
+};
+
+struct ReportStatus {
+  bool unpackOk = false;
+  std::string unpackError;
+  std::vector<RefStatus> refs;
+
+  const RefStatus* find(const std::string& refName) const;
+};
+
+ReportStatus parseReportStatus(PktLineReader& reader);
+
+struct RefUpdate {
+  std::string oldOid;
+  std::string newOid;
+  std::string refName;
+
+  bool isDelete() const { return protocol::isZeroOid(newOid); }
+};
+
+std::string buildReceivePackRequest(const std::vector<RefUpdate>& updates,
+                                    const std::vector<std::string>& capabilities,
+                                    const std::optional<std::string>& packData);
 
 #endif

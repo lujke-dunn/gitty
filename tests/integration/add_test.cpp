@@ -197,13 +197,13 @@ TEST_F(AddCommandTest, AddDeeplyNestedFile) {
     ASSERT_TRUE(index.isStaged("i/go/outside/all/the/time.xml"));
 }
 
-TEST_F(AddCommandTest, AddDotSkipsFilesThatAreDotFiles) {
+TEST_F(AddCommandTest, AddDotTracksDotFiles) {
     repo->writeFile(".hidden", "mypassword123");
     repo->writeFile("not_hidden.txt", "notmypassword123");
     runAdd({"."});
 
     auto index = loadIndex();
-    EXPECT_FALSE(index.isStaged(".hidden"));
+    EXPECT_TRUE(index.isStaged(".hidden"));
     EXPECT_TRUE(index.isStaged("not_hidden.txt"));
 }
 

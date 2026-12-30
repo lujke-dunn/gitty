@@ -62,7 +62,6 @@ protected:
         return cmd.run(static_cast<int>(argv.size()), argv.data());
     }
 
-    // Returns the OID stored in refs/heads/master, or "" if it doesn't exist.
     std::string readMasterRef() const {
         fs::path masterRef = gitPath / "refs" / "heads" / "master";
         if (!fs::exists(masterRef)) return "";
@@ -75,10 +74,6 @@ protected:
 };
 
 
-/**
- * When there are no commits, the log command must return a non-zero exit code
- * because there is nothing to display and a fatal error is expected.
- */
 TEST_F(LogCommandTest, LogReturnNonZeroOnEmptyRepo) {
     testing::internal::CaptureStdout();
     testing::internal::CaptureStderr();
@@ -89,10 +84,6 @@ TEST_F(LogCommandTest, LogReturnNonZeroOnEmptyRepo) {
     EXPECT_NE(result, 0);
 }
 
-/**
- * After at least one commit has been made, the log command must return 0
- * indicating success.
- */
 TEST_F(LogCommandTest, LogReturnsZeroWithCommits) {
     repo->writeFile("file.txt", "content");
     runAdd({"file.txt"});
@@ -105,10 +96,6 @@ TEST_F(LogCommandTest, LogReturnsZeroWithCommits) {
     EXPECT_EQ(result, 0);
 }
 
-/**
- * The log output must contain the full 40-character SHA of the commit that
- * HEAD currently points to, prefixed with "commit ".
- */
 TEST_F(LogCommandTest, LogPrintsCommitSha) {
     repo->writeFile("file.txt", "content");
     runAdd({"file.txt"});
@@ -124,10 +111,6 @@ TEST_F(LogCommandTest, LogPrintsCommitSha) {
     EXPECT_NE(output.find("commit " + expectedOid), std::string::npos);
 }
 
-/**
- * The "Author:" line in the log output must contain the name portion of the
- * author string passed via --author when the commit was created.
- */
 TEST_F(LogCommandTest, LogPrintsAuthorName) {
     repo->writeFile("file.txt", "data");
     runAdd({"file.txt"});
@@ -140,10 +123,6 @@ TEST_F(LogCommandTest, LogPrintsAuthorName) {
     EXPECT_NE(output.find("Author: Test User"), std::string::npos);
 }
 
-/**
- * The commit message used when committing must appear in the log output,
- * indented under the date line.
- */
 TEST_F(LogCommandTest, LogPrintsCommitMessage) {
     repo->writeFile("file.txt", "data");
     runAdd({"file.txt"});
@@ -156,10 +135,6 @@ TEST_F(LogCommandTest, LogPrintsCommitMessage) {
     EXPECT_NE(output.find("my very specific commit message"), std::string::npos);
 }
 
-/**
- * When two commits exist, the log must show both of them — it walks the full
- * parent chain from HEAD back to the root.
- */
 TEST_F(LogCommandTest, LogShowsAllCommits) {
     repo->writeFile("first.txt", "first");
     runAdd({"first.txt"});
@@ -173,16 +148,10 @@ TEST_F(LogCommandTest, LogShowsAllCommits) {
     runLog();
     std::string output = testing::internal::GetCapturedStdout();
 
-    // Both messages must appear in the output.
     EXPECT_NE(output.find("first commit"), std::string::npos);
     EXPECT_NE(output.find("second commit"), std::string::npos);
 }
 
-/**
- * Log must print commits in reverse-chronological order (most recent first).
- * After two commits, the second commit's SHA must appear earlier in the output
- * than the first commit's SHA.
- */
 TEST_F(LogCommandTest, LogShowsMostRecentCommitFirst) {
     repo->writeFile("first.txt", "first");
     runAdd({"first.txt"});
@@ -206,6 +175,5 @@ TEST_F(LogCommandTest, LogShowsMostRecentCommitFirst) {
     ASSERT_NE(posFirst,  std::string::npos) << "First commit OID not found in log output";
     ASSERT_NE(posSecond, std::string::npos) << "Second commit OID not found in log output";
 
-    // The most recent (second) commit must appear before the older (first) commit.
     EXPECT_LT(posSecond, posFirst);
 }
