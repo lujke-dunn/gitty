@@ -36,11 +36,8 @@ std::string Remote::getServiceUrl(const std::string& service) const {
   }
 
   std::string baseUrl = url;
-  if (baseUrl.length() > 4 && baseUrl.substr(baseUrl.length() - 4) == ".git") {
-    baseUrl = baseUrl.substr(0, baseUrl.length() - 4);
-  }
-  if (!baseUrl.empty() && baseUrl.back() == '/') {
+  while (!baseUrl.empty() && baseUrl.back() == '/') {
     baseUrl.pop_back();
   }
-  return baseUrl + ".git/info/refs?service=" + service;
+  return baseUrl + "/info/refs?service=" + service;
 }

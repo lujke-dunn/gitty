@@ -32,6 +32,13 @@ add_library(gitty_core STATIC
         src/core/object_walker.cpp
         src/core/pack_file.cpp
         src/core/git_protocol.cpp
+        src/core/pkt_line.cpp
+        src/core/subprocess.cpp
+        src/core/credential.cpp
+        src/core/transport.cpp
+        src/core/http_transport.cpp
+        src/core/local_transport.cpp
+        src/core/refspec.cpp
         src/core/refs.cpp
         src/core/lock_file.cpp
         src/core/loose_object_store.cpp
