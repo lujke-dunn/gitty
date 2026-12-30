@@ -85,6 +85,7 @@ add_executable(gitty_tests
         tests/unit/refs_test.cpp
         tests/unit/revision_test.cpp
         tests/unit/ignore_test.cpp
+        tests/integration/status_test.cpp
 )
 target_link_libraries(gitty_tests
         gitty_core
