@@ -15,11 +15,14 @@ protected:
     std::unique_ptr<TestRepo> repo;
     std::string               savedCwd;
     fs::path                  gitPath;
+    std::vector<std::unique_ptr<ScopedEnv>> env;
 
     void SetUp() override {
         savedCwd = fs::current_path().string();
         repo     = std::make_unique<TestRepo>();
         gitPath  = fs::path(repo->getPath()) / ".git";
+        env.push_back(std::make_unique<ScopedEnv>("GIT_COMMITTER_NAME", "Test User"));
+        env.push_back(std::make_unique<ScopedEnv>("GIT_COMMITTER_EMAIL", "test@example.com"));
 
         fs::create_directories(gitPath / "objects");
         fs::create_directories(gitPath / "refs" / "heads");
@@ -165,7 +168,7 @@ TEST_F(CommitCommandTest, LongCommitSubjectIsPrintedInFull) {
     EXPECT_EQ(output.find("..."), std::string::npos);
 }
 
-TEST_F(CommitCommandTest, MultilineMessageUsesFirstLineInOutput) {
+TEST_F(CommitCommandTest, MultilineSubjectParagraphIsJoinedInOutput) {
     repo->writeFile("file.txt", "data");
     runAdd({"file.txt"});
 
@@ -173,8 +176,7 @@ TEST_F(CommitCommandTest, MultilineMessageUsesFirstLineInOutput) {
     runCommit("first line\nsecond line\nthird line");
     const std::string output = testing::internal::GetCapturedStdout();
 
-    EXPECT_NE(output.find("first line"), std::string::npos);
-    EXPECT_EQ(output.find("second line"), std::string::npos);
+    EXPECT_NE(output.find("] first line second line third line\n"), std::string::npos);
 }
 
 TEST_F(CommitCommandTest, MasterRefChangesWithEachCommit) {
