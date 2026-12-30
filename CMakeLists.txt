@@ -33,6 +33,11 @@ add_library(gitty_core STATIC
         src/core/object_util.cpp
         src/core/object_walker.cpp
         src/core/pack_file.cpp
+        src/core/pack_format.cpp
+        src/core/mapped_file.cpp
+        src/core/pack_index.cpp
+        src/core/pack_reader.cpp
+        src/core/index_pack.cpp
         src/core/git_protocol.cpp
         src/core/refs.cpp
         src/core/lock_file.cpp
@@ -91,6 +96,8 @@ add_executable(gitty_tests
         tests/integration/config_command_test.cpp
         tests/integration/init_cli_test.cpp
         tests/integration/remote_command_test.cpp
+        tests/unit/pack_format_test.cpp
+        tests/integration/pack_git_test.cpp
 )
 target_link_libraries(gitty_tests
         gitty_core

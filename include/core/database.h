@@ -22,7 +22,12 @@ class Database {
   private:
     fs::path objectsPath;
     LooseObjectStore looseObjects;
+    std::vector<std::unique_ptr<ObjectSource>> packSources;
+    std::vector<std::unique_ptr<ObjectSource>> alternateSources;
     std::vector<std::unique_ptr<ObjectSource>> fallbackSources;
+
+    void loadAlternates(const fs::path& directory, int depth, std::set<fs::path>& visited);
+    std::vector<const ObjectSource*> sourcesInOrder() const;
 
   public:
     explicit Database(const fs::path& objectsPath);
@@ -30,6 +35,10 @@ class Database {
     const fs::path& getObjectsPath() const { return objectsPath; }
 
     void addFallbackSource(std::unique_ptr<ObjectSource> source);
+    void reloadPacks();
+    size_t packCount() const { return packSources.size(); }
+
+    static std::vector<std::unique_ptr<ObjectSource>> openPacks(const fs::path& objectsPath);
 
     std::string store(GitObject& object);
     std::string writeObject(const std::string& type, const std::string& content);
