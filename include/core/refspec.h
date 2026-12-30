@@ -11,21 +11,26 @@ class RefspecError : public std::runtime_error {
     explicit RefspecError(const std::string& message);
 };
 
+enum class RefspecKind { Fetch, Push };
+
 struct Refspec {
   bool force = false;
   bool pattern = false;
-  std::string src;
-  std::string dst;
   bool hasColon = false;
+  std::string source;
+  std::string destination;
 
-  static Refspec parse(const std::string& text);
+  static Refspec parse(const std::string& text, RefspecKind kind = RefspecKind::Fetch);
+  static Refspec parsePush(const std::string& text) { return parse(text, RefspecKind::Push); }
+  static std::optional<Refspec> tryParse(const std::string& text, RefspecKind kind = RefspecKind::Fetch);
+  static Refspec defaultFetch(const std::string& remoteName);
 
-  bool isDelete() const { return hasColon && src.empty(); }
-  bool matchesSource(const std::string& refName) const;
-  bool matchesDestination(const std::string& refName) const;
-  std::optional<std::string> mapToDestination(const std::string& refName) const;
-  std::optional<std::string> mapToSource(const std::string& refName) const;
+  bool isDelete() const { return hasColon && source.empty(); }
   std::string toString() const;
+  bool matchesSource(const std::string& ref) const;
+  bool matchesDestination(const std::string& ref) const;
+  std::optional<std::string> mapToDestination(const std::string& sourceRef) const;
+  std::optional<std::string> mapToSource(const std::string& destinationRef) const;
 };
 
 std::optional<std::string> mapThroughRefspecs(const std::vector<Refspec>& refspecs, const std::string& refName);

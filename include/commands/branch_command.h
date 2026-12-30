@@ -27,7 +27,7 @@ class BranchCommand : public Command {
     int moveOrCopy(bool copy, bool force);
     int createBranch();
     int printUsage() const;
-    bool isAncestor(const std::string& ancestor, const std::string& descendant) const;
+    bool isMergedInto(const std::string& oid, const std::string& target) const;
     bool refSyntaxAdvice() const;
     void printInvalidName(const std::string& name) const;
     std::string worktreeInUseMessage(const std::string& verb, const std::string& name) const;

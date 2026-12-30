@@ -18,51 +18,19 @@ namespace {
     return text;
   }
 
-  bool isValidRefspecSide(const std::string& side) {
-    if (side.empty()) {
-      return true;
-    }
-    if (std::count(side.begin(), side.end(), '*') > 1) {
-      return false;
-    }
-    std::string concrete = side;
-    size_t star = concrete.find('*');
-    if (star != std::string::npos) {
-      concrete.replace(star, 1, "x");
-    }
-    if (!startsWith(concrete, "refs/") && concrete.find('/') == std::string::npos) {
-      return concrete == "@" || Refs::isValidRefName("refs/" + concrete);
-    }
-    return Refs::isValidRefName(concrete);
-  }
-
-  std::optional<std::string> globMatch(const std::string& pattern, const std::string& ref) {
-    size_t star = pattern.find('*');
-    if (star == std::string::npos) {
-      return pattern == ref ? std::optional<std::string>("") : std::nullopt;
-    }
-    std::string prefix = pattern.substr(0, star);
-    std::string suffix = pattern.substr(star + 1);
-    if (ref.size() < prefix.size() + suffix.size() || !startsWith(ref, prefix) || !endsWith(ref, suffix)) {
-      return std::nullopt;
-    }
-    return ref.substr(prefix.size(), ref.size() - prefix.size() - suffix.size());
-  }
-
-  std::string expandGlob(const std::string& pattern, const std::string& capture) {
-    size_t star = pattern.find('*');
-    if (star == std::string::npos) {
-      return pattern;
-    }
-    return pattern.substr(0, star) + capture + pattern.substr(star + 1);
-  }
-
   void splitHostPort(const std::string& authority, RemoteUrl& url) {
     std::string hostPort = authority;
     size_t at = hostPort.rfind('@');
     if (at != std::string::npos) {
-      url.user = hostPort.substr(0, at);
+      std::string userInfo = hostPort.substr(0, at);
       hostPort = hostPort.substr(at + 1);
+      size_t colon = userInfo.find(':');
+      url.hasUser = true;
+      url.user = percentDecode(userInfo.substr(0, colon));
+      if (colon != std::string::npos) {
+        url.password = percentDecode(userInfo.substr(colon + 1));
+        url.hasPassword = true;
+      }
     }
     if (startsWith(hostPort, "[")) {
       size_t close = hostPort.find(']');
@@ -83,6 +51,13 @@ namespace {
     }
   }
 
+  int hexDigit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  }
+
   UrlScheme schemeFromName(const std::string& name) {
     std::string scheme = lowercase(name);
     if (scheme == "http") return UrlScheme::Http;
@@ -94,96 +69,14 @@ namespace {
   }
 }
 
-RefspecError::RefspecError(const std::string& message) : std::runtime_error(message) {}
-
-std::optional<Refspec> Refspec::tryParse(const std::string& text) {
-  Refspec spec;
-  std::string body = text;
-  if (startsWith(body, "+")) {
-    spec.force = true;
-    body = body.substr(1);
-  }
-  size_t colon = body.rfind(':');
-  if (colon == std::string::npos) {
-    spec.source = body;
-  } else {
-    spec.source = body.substr(0, colon);
-    spec.destination = body.substr(colon + 1);
-  }
-
-  bool sourcePattern = spec.source.find('*') != std::string::npos;
-  bool destinationPattern = spec.destination.find('*') != std::string::npos;
-  if (colon != std::string::npos && !spec.destination.empty() && sourcePattern != destinationPattern) {
-    return std::nullopt;
-  }
-  if (colon == std::string::npos && spec.source.empty()) {
-    return std::nullopt;
-  }
-  if (!isValidRefspecSide(spec.source) || !isValidRefspecSide(spec.destination)) {
-    return std::nullopt;
-  }
-  spec.pattern = sourcePattern;
-  return spec;
-}
-
-Refspec Refspec::parse(const std::string& text) {
-  auto spec = tryParse(text);
-  if (!spec) {
-    throw RefspecError("invalid refspec '" + text + "'");
-  }
-  return *spec;
-}
-
-Refspec Refspec::defaultFetch(const std::string& remoteName) {
-  return parse("+refs/heads/*:refs/remotes/" + remoteName + "/*");
-}
-
-std::string Refspec::toString() const {
-  std::string text = force ? "+" : "";
-  text += source;
-  if (!destination.empty()) {
-    text += ":" + destination;
-  }
-  return text;
-}
-
-bool Refspec::matchesSource(const std::string& ref) const {
-  return globMatch(source, ref).has_value();
-}
-
-bool Refspec::matchesDestination(const std::string& ref) const {
-  return !destination.empty() && globMatch(destination, ref).has_value();
-}
-
-std::optional<std::string> Refspec::mapToDestination(const std::string& sourceRef) const {
-  if (destination.empty()) {
-    return std::nullopt;
-  }
-  auto capture = globMatch(source, sourceRef);
-  if (!capture) {
-    return std::nullopt;
-  }
-  return expandGlob(destination, *capture);
-}
-
-std::optional<std::string> Refspec::mapToSource(const std::string& destinationRef) const {
-  if (destination.empty()) {
-    return std::nullopt;
-  }
-  auto capture = globMatch(destination, destinationRef);
-  if (!capture) {
-    return std::nullopt;
-  }
-  return expandGlob(source, *capture);
-}
-
 RemoteUrl RemoteUrl::parse(const std::string& text) {
   RemoteUrl url;
   url.original = text;
 
   size_t separator = text.find("://");
   if (separator != std::string::npos) {
-    url.scheme = schemeFromName(text.substr(0, separator));
+    url.schemeName = text.substr(0, separator);
+    url.scheme = schemeFromName(url.schemeName);
     std::string rest = text.substr(separator + 3);
     if (url.scheme == UrlScheme::File) {
       size_t slash = rest.find('/');
@@ -213,6 +106,7 @@ RemoteUrl RemoteUrl::parse(const std::string& text) {
     size_t at = authority.rfind('@');
     if (at != std::string::npos) {
       url.user = authority.substr(0, at);
+      url.hasUser = true;
       authority = authority.substr(at + 1);
     }
     if (startsWith(authority, "[") && endsWith(authority, "]")) {
@@ -226,6 +120,47 @@ RemoteUrl RemoteUrl::parse(const std::string& text) {
   url.scheme = UrlScheme::Local;
   url.path = text;
   return url;
+}
+
+std::string RemoteUrl::hostWithPort() const {
+  std::string bracketed = host.find(':') != std::string::npos ? "[" + host + "]" : host;
+  return port.empty() ? bracketed : bracketed + ":" + port;
+}
+
+std::string RemoteUrl::withoutCredentials() const {
+  if (schemeName.empty()) {
+    return original;
+  }
+  return schemeName + "://" + hostWithPort() + path;
+}
+
+std::string percentDecode(const std::string& text) {
+  std::string decoded;
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '%' && i + 2 < text.size()) {
+      int high = hexDigit(text[i + 1]);
+      int low = hexDigit(text[i + 2]);
+      if (high >= 0 && low >= 0) {
+        decoded.push_back(static_cast<char>((high << 4) | low));
+        i += 2;
+        continue;
+      }
+    }
+    decoded.push_back(text[i]);
+  }
+  return decoded;
+}
+
+std::string anonymizeUrl(const std::string& url) {
+  RemoteUrl parsed = RemoteUrl::parse(url);
+  if (parsed.schemeName.empty() || !parsed.hasUser) {
+    return url;
+  }
+  return parsed.withoutCredentials();
+}
+
+bool isLocalUrl(const std::string& url) {
+  return RemoteUrl::parse(url).isLocalFilesystem();
 }
 
 Remote::Remote(const std::string& remoteName, const std::string& remoteUrl) : name(remoteName) {
@@ -291,7 +226,7 @@ Remote Remote::resolve(const Config& config, const std::string& nameOrUrl) {
       remote.fetchRefspecs.push_back(Refspec::parse(spec));
     }
     for (const auto& spec : config.getAll(prefix + "push")) {
-      remote.pushRefspecs.push_back(Refspec::parse(spec));
+      remote.pushRefspecs.push_back(Refspec::parsePush(spec));
     }
     remote.tagOpt = config.getOr(prefix + "tagopt", "");
   }

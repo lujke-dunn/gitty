@@ -3,9 +3,9 @@
 #include "core/commit.h"
 #include "core/database.h"
 #include "core/object_parser.h"
+#include "core/rev_walk.h"
 #include "core/revision.h"
 #include <algorithm>
-#include <deque>
 #include <fnmatch.h>
 #include <iostream>
 #include <set>
@@ -54,27 +54,11 @@ BranchCommand::BranchCommand()
   addOption(std::make_unique<BoolOption>("-f", "--force", &forceFlag, "force creation, move/rename, deletion"));
 }
 
-bool BranchCommand::isAncestor(const std::string& ancestor, const std::string& descendant) const {
-  if (ancestor.empty() || descendant.empty()) {
+bool BranchCommand::isMergedInto(const std::string& oid, const std::string& target) const {
+  if (oid.empty() || target.empty()) {
     return false;
   }
-  Database database(dbPath);
-  std::deque<std::string> pending{descendant};
-  std::set<std::string> visited;
-  while (!pending.empty()) {
-    std::string oid = pending.front();
-    pending.pop_front();
-    if (oid == ancestor) {
-      return true;
-    }
-    if (!visited.insert(oid).second) {
-      continue;
-    }
-    for (const auto& parent : parseCommit(database.readTyped(oid, "commit").content).parents) {
-      pending.push_back(parent);
-    }
-  }
-  return false;
+  return isAncestor(Database(dbPath), oid, target);
 }
 
 bool BranchCommand::refSyntaxAdvice() const {
@@ -228,7 +212,7 @@ int BranchCommand::deleteBranches(bool force) {
           }
         }
       }
-      if (!isAncestor(oid, reference)) {
+      if (!isMergedInto(oid, reference)) {
         std::cerr << "error: the branch '" << name << "' is not fully merged" << std::endl;
         if (forceAdvice) {
           std::cerr << "hint: If you are sure you want to delete it, run 'git branch -D " << name << "'\n"
@@ -238,7 +222,7 @@ int BranchCommand::deleteBranches(bool force) {
         result = 1;
         continue;
       }
-      if (!upstreamRef.empty() && !isAncestor(oid, head)) {
+      if (!upstreamRef.empty() && !isMergedInto(oid, head)) {
         std::cerr << "warning: deleting branch '" << name << "' that has been merged to\n         '" << upstreamRef
                   << "', but not yet merged to HEAD" << std::endl;
       }

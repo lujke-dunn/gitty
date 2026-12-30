@@ -18,7 +18,7 @@ struct HttpResponse {
 class HttpTransport : public Transport {
   private:
     std::string display;
-    GitUrl url;
+    RemoteUrl url;
     std::string baseUrl;
     CredentialManager credentials;
     std::optional<Credential> credential;

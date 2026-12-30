@@ -5,9 +5,9 @@
 #include "core/object_walker.h"
 #include "core/pack.h"
 #include "core/refs.h"
+#include "core/rev_walk.h"
 #include "core/revision.h"
 #include "core/transport.h"
-#include <deque>
 #include <iomanip>
 #include <iostream>
 #include <set>
@@ -65,8 +65,26 @@ namespace {
 
 PushCommand::PushCommand() {
   addOption(std::make_unique<BoolOption>("-f", "--force", &force, "force updates"));
-  addOption(std::make_unique<BoolOption>("", "--force-with-lease", &forceWithLease,
-                                         "require old value of ref to match the remote-tracking ref"));
+  addOption(std::make_unique<CallbackOption>(
+      "", "--force-with-lease", "require old value of ref to be at this value", ArgumentMode::Optional,
+      [this](const std::optional<std::string>& value) {
+        if (!value || value->empty()) {
+          leaseAll = true;
+          return;
+        }
+        size_t colon = value->find(':');
+        Lease lease;
+        lease.refName = value->substr(0, colon);
+        if (colon != std::string::npos) {
+          lease.expected = value->substr(colon + 1);
+        }
+        leases.push_back(lease);
+      },
+      [this] {
+        leaseAll = false;
+        leases.clear();
+      },
+      "<refname>:<expect>"));
   addOption(std::make_unique<BoolOption>("-u", "--set-upstream", &setUpstream, "set upstream for git pull/status"));
   addOption(std::make_unique<BoolOption>("-d", "--delete", &deleteRefs, "delete refs"));
   addOption(std::make_unique<BoolOption>("", "--tags", &pushTags, "push tags (can't be used with --all or --mirror)"));
@@ -84,33 +102,14 @@ std::string PushCommand::shortRefName(const std::string& refName) {
   return refName;
 }
 
-bool PushCommand::isAncestor(const Database& database, const std::string& ancestor, const std::string& descendant) {
+bool PushCommand::isFastForward(const Database& database, const std::string& oldOid, const std::string& newOid) {
   try {
-    std::string start = peelToCommit(database, descendant);
-    std::string target = peelToCommit(database, ancestor);
-    if (start.empty() || target.empty()) {
-      return false;
-    }
-    std::set<std::string> visited;
-    std::deque<std::string> queue{start};
-    while (!queue.empty()) {
-      std::string oid = queue.front();
-      queue.pop_front();
-      if (oid == target) {
-        return true;
-      }
-      if (!visited.insert(oid).second) {
-        continue;
-      }
-      CommitData commit = parseCommit(database.readTyped(oid, "commit").content);
-      for (const auto& parent : commit.parents) {
-        queue.push_back(parent);
-      }
-    }
+    std::string from = peelToCommit(database, oldOid);
+    std::string to = peelToCommit(database, newOid);
+    return !from.empty() && !to.empty() && isAncestor(database, from, to);
   } catch (const std::exception&) {
     return false;
   }
-  return false;
 }
 
 void PushCommand::resolveDestination(const std::vector<std::string>& arguments, std::vector<std::string>& refspecTexts) {
@@ -239,7 +238,7 @@ void PushCommand::addUpdatesForRefspec(const Refspec& refspec, const RefAdvertis
   };
 
   if (refspec.isDelete()) {
-    std::string target = refspec.dst;
+    std::string target = refspec.destination;
     if (!startsWith(target, "refs/")) {
       for (const auto& candidate : {"refs/" + target, "refs/tags/" + target, "refs/heads/" + target}) {
         if (advertisement.find(candidate)) {
@@ -249,7 +248,7 @@ void PushCommand::addUpdatesForRefspec(const Refspec& refspec, const RefAdvertis
       }
     }
     if (!advertisement.find(target)) {
-      throw PushRefError("unable to delete '" + refspec.dst + "': remote ref does not exist");
+      throw PushRefError("unable to delete '" + refspec.destination + "': remote ref does not exist");
     }
     PlannedUpdate update;
     update.remoteRef = target;
@@ -260,9 +259,12 @@ void PushCommand::addUpdatesForRefspec(const Refspec& refspec, const RefAdvertis
   }
 
   if (refspec.pattern) {
-    std::string prefix = refspec.src.substr(0, refspec.src.find('*'));
+    std::string prefix = refspec.source.substr(0, refspec.source.find('*'));
     for (const auto& ref : refs.list(prefix)) {
-      auto destination = refspec.mapToDestination(ref.name);
+      if (!refspec.matchesSource(ref.name)) {
+        continue;
+      }
+      auto destination = refspec.hasColon ? refspec.mapToDestination(ref.name) : std::optional<std::string>(ref.name);
       if (!destination || !ref.symbolicTarget.empty()) {
         continue;
       }
@@ -278,36 +280,36 @@ void PushCommand::addUpdatesForRefspec(const Refspec& refspec, const RefAdvertis
   }
 
   PlannedUpdate update;
-  update.source = refspec.src;
+  update.source = refspec.source;
   update.force = forced;
-  if (refspec.src == "HEAD" || refspec.src == "@") {
+  if (refspec.source == "HEAD" || refspec.source == "@") {
     update.newOid = refs.getHeadCommit();
     std::string branch = refs.getCurrentBranch();
     if (!branch.empty()) {
       update.localRef = "refs/heads/" + branch;
     }
-  } else if (auto refName = resolver.resolveRefName(refspec.src)) {
+  } else if (auto refName = resolver.resolveRefName(refspec.source)) {
     update.localRef = *refName;
     update.newOid = refs.resolve(*refName).value_or("");
   } else {
     try {
-      update.newOid = resolver.resolve(refspec.src);
+      update.newOid = resolver.resolve(refspec.source);
     } catch (const std::exception&) {
-      throw PushRefError("src refspec " + refspec.src + " does not match any");
+      throw PushRefError("src refspec " + refspec.source + " does not match any");
     }
   }
   if (update.newOid.empty()) {
-    throw PushRefError("src refspec " + refspec.src + " does not match any");
+    throw PushRefError("src refspec " + refspec.source + " does not match any");
   }
 
-  if (refspec.dst.empty()) {
+  if (refspec.destination.empty()) {
     if (update.localRef.empty()) {
       throw PushRefError("The destination you provided is not a full refname (i.e.,\n"
-                         "starting with \"refs/\"). Use '" + refspec.src + ":refs/heads/<name>'");
+                         "starting with \"refs/\"). Use '" + refspec.source + ":refs/heads/<name>'");
     }
     update.remoteRef = update.localRef;
   } else {
-    update.remoteRef = expandDestination(refspec.dst, update.localRef, advertisement);
+    update.remoteRef = expandDestination(refspec.destination, update.localRef, advertisement);
   }
   if (!Refs::isValidRefName(update.remoteRef)) {
     throw PushRefError("invalid destination ref '" + update.remoteRef + "'");
@@ -321,7 +323,7 @@ std::vector<PushCommand::PlannedUpdate> PushCommand::planUpdates(const std::vect
   for (const auto& text : refspecTexts) {
     Refspec refspec;
     try {
-      refspec = Refspec::parse(text);
+      refspec = Refspec::parsePush(text);
     } catch (const RefspecError& error) {
       throw PushRefError(error.what());
     }
@@ -337,6 +339,47 @@ std::optional<std::string> PushCommand::trackingRefFor(const std::string& remote
   return mapThroughRefspecs(trackingRefspecs, remoteRef);
 }
 
+std::optional<std::string> PushCommand::leaseExpectation(const std::string& remoteRef) const {
+  auto refMatches = [&remoteRef](const std::string& name) {
+    if (name == remoteRef) {
+      return true;
+    }
+    for (const char* prefix : {"refs/", "refs/heads/", "refs/tags/", "refs/remotes/"}) {
+      if (remoteRef == prefix + name) {
+        return true;
+      }
+    }
+    return false;
+  };
+  auto tracked = [this, &remoteRef]() {
+    std::string expected = protocol::kZeroOid;
+    if (auto tracking = trackingRefFor(remoteRef)) {
+      expected = Refs(gitPath).resolve(*tracking).value_or(protocol::kZeroOid);
+    }
+    return expected;
+  };
+  for (auto it = leases.rbegin(); it != leases.rend(); ++it) {
+    if (!refMatches(it->refName)) {
+      continue;
+    }
+    if (!it->expected) {
+      return tracked();
+    }
+    if (it->expected->empty()) {
+      return std::string(protocol::kZeroOid);
+    }
+    try {
+      return RevisionResolver(gitPath).resolve(*it->expected);
+    } catch (const std::exception&) {
+      throw std::runtime_error("cannot parse expected object name '" + *it->expected + "'");
+    }
+  }
+  if (leaseAll) {
+    return tracked();
+  }
+  return std::nullopt;
+}
+
 void PushCommand::classify(PlannedUpdate& update, const Database& database) const {
   if (update.isDelete()) {
     update.status = UpdateStatus::Pending;
@@ -348,11 +391,9 @@ void PushCommand::classify(PlannedUpdate& update, const Database& database) cons
   }
 
   bool allowForce = update.force;
-  if (forceWithLease && !update.force) {
-    std::string expected = protocol::kZeroOid;
-    if (auto tracking = trackingRefFor(update.remoteRef)) {
-      expected = Refs(gitPath).resolve(*tracking).value_or(protocol::kZeroOid);
-    }
+  std::optional<std::string> lease = update.force ? std::nullopt : leaseExpectation(update.remoteRef);
+  if (lease) {
+    const std::string& expected = *lease;
     if (expected != update.oldOid) {
       update.status = UpdateStatus::RejectStale;
       return;
@@ -377,7 +418,7 @@ void PushCommand::classify(PlannedUpdate& update, const Database& database) cons
       return;
     }
     update.forcedUpdate = true;
-  } else if (!isAncestor(database, update.oldOid, update.newOid)) {
+  } else if (!isFastForward(database, update.oldOid, update.newOid)) {
     if (!allowForce) {
       update.status = UpdateStatus::RejectNonFastForward;
       return;

@@ -257,27 +257,27 @@ TEST(ReceivePackRequestTest, NegotiatesOnlyAdvertisedCapabilities) {
 }
 
 TEST(RefspecTest, ParsesPushForms) {
-  Refspec plain = Refspec::parse("main");
-  EXPECT_EQ(plain.src, "main");
+  Refspec plain = Refspec::parsePush("main");
+  EXPECT_EQ(plain.source, "main");
   EXPECT_FALSE(plain.hasColon);
   EXPECT_FALSE(plain.force);
 
-  Refspec mapped = Refspec::parse("+feature:refs/heads/other");
+  Refspec mapped = Refspec::parsePush("+feature:refs/heads/other");
   EXPECT_TRUE(mapped.force);
-  EXPECT_EQ(mapped.src, "feature");
-  EXPECT_EQ(mapped.dst, "refs/heads/other");
+  EXPECT_EQ(mapped.source, "feature");
+  EXPECT_EQ(mapped.destination, "refs/heads/other");
 
-  Refspec deletion = Refspec::parse(":gone");
+  Refspec deletion = Refspec::parsePush(":gone");
   EXPECT_TRUE(deletion.isDelete());
-  EXPECT_EQ(deletion.dst, "gone");
+  EXPECT_EQ(deletion.destination, "gone");
 
-  Refspec revision = Refspec::parse("HEAD~1:refs/heads/x");
-  EXPECT_EQ(revision.src, "HEAD~1");
+  Refspec revision = Refspec::parsePush("HEAD~1:refs/heads/x");
+  EXPECT_EQ(revision.source, "HEAD~1");
 
-  EXPECT_THROW(Refspec::parse(""), RefspecError);
-  EXPECT_THROW(Refspec::parse("refs/heads/*:refs/heads/x"), RefspecError);
-  EXPECT_THROW(Refspec::parse("a**:b**"), RefspecError);
-  EXPECT_THROW(Refspec::parse("+:gone"), RefspecError);
+  EXPECT_THROW(Refspec::parsePush(""), RefspecError);
+  EXPECT_THROW(Refspec::parsePush("refs/heads/*:refs/heads/x"), RefspecError);
+  EXPECT_THROW(Refspec::parsePush("a**:b**"), RefspecError);
+  EXPECT_THROW(Refspec::parsePush("+:gone"), RefspecError);
 }
 
 TEST(RefspecTest, MapsPatterns) {
@@ -296,14 +296,15 @@ TEST(RefspecTest, MapsPatterns) {
   EXPECT_FALSE(mapThroughRefspecs(specs, "refs/notes/x").has_value());
 }
 
-TEST(GitUrlTest, ParsesAndAnonymizesCredentials) {
-  auto url = GitUrl::parse("https://al%40ice:p%3Ass@example.com:8443/org/repo.git");
-  ASSERT_TRUE(url.has_value());
-  EXPECT_EQ(url->scheme, "https");
-  EXPECT_EQ(url->username, "al@ice");
-  EXPECT_EQ(url->password, "p:ss");
-  EXPECT_EQ(url->host, "example.com:8443");
-  EXPECT_EQ(url->path, "/org/repo.git");
+TEST(RemoteUrlCredentialsTest, ParsesAndAnonymizesCredentials) {
+  RemoteUrl url = RemoteUrl::parse("https://al%40ice:p%3Ass@example.com:8443/org/repo.git");
+  ASSERT_TRUE(url.isHttpFamily());
+  EXPECT_EQ(url.schemeName, "https");
+  EXPECT_TRUE(url.hasUser);
+  EXPECT_EQ(url.user, "al@ice");
+  EXPECT_EQ(url.password, "p:ss");
+  EXPECT_EQ(url.hostWithPort(), "example.com:8443");
+  EXPECT_EQ(url.path, "/org/repo.git");
   EXPECT_EQ(anonymizeUrl("https://al:secret@example.com/r.git"), "https://example.com/r.git");
   EXPECT_EQ(anonymizeUrl("../relative/path"), "../relative/path");
 

@@ -46,19 +46,18 @@ namespace {
 
 HttpTransport::HttpTransport(const std::string& remoteUrl, const Config* config)
     : display(anonymizeUrl(remoteUrl)), credentials(config), authMethods(CURLAUTH_ANY) {
-  auto parsed = GitUrl::parse(remoteUrl);
-  if (!parsed) {
+  url = RemoteUrl::parse(remoteUrl);
+  if (!url.isHttpFamily()) {
     throw std::runtime_error("invalid URL '" + display + "'");
   }
-  url = *parsed;
   baseUrl = url.withoutCredentials();
   while (endsWith(baseUrl, "/")) {
     baseUrl.pop_back();
   }
 
-  if (url.hasUsername) {
+  if (url.hasUser) {
     Credential initial = credentialRequest();
-    initial.username = url.username;
+    initial.username = url.user;
     initial.password = url.password;
     credential = initial;
   }
@@ -81,8 +80,8 @@ HttpTransport::HttpTransport(const std::string& remoteUrl, const Config* config)
 
 Credential HttpTransport::credentialRequest() const {
   Credential request;
-  request.protocol = url.scheme;
-  request.host = url.host;
+  request.protocol = url.schemeName;
+  request.host = url.hostWithPort();
   std::string path = url.path;
   while (!path.empty() && path.front() == '/') path.erase(path.begin());
   request.path = path;
@@ -208,14 +207,16 @@ void HttpTransport::rebaseAfterRedirect(const std::string& effectiveUrl, const s
   if (newBase == baseUrl) {
     return;
   }
-  auto parsed = GitUrl::parse(newBase);
-  if (!parsed) {
+  RemoteUrl parsed = RemoteUrl::parse(newBase);
+  if (!parsed.isHttpFamily()) {
     return;
   }
   baseUrl = newBase;
-  url.scheme = parsed->scheme;
-  url.host = parsed->host;
-  url.path = parsed->path;
+  url.scheme = parsed.scheme;
+  url.schemeName = parsed.schemeName;
+  url.host = parsed.host;
+  url.port = parsed.port;
+  url.path = parsed.path;
 }
 
 RefAdvertisement HttpTransport::advertisedRefs(Service service) {

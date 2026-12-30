@@ -2,39 +2,22 @@
 #define REMOTE_H
 
 #include "config.h"
+#include "refspec.h"
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
-
-class RefspecError : public std::runtime_error {
-  public:
-    explicit RefspecError(const std::string& message);
-};
-
-struct Refspec {
-  bool force = false;
-  bool pattern = false;
-  std::string source;
-  std::string destination;
-
-  static Refspec parse(const std::string& text);
-  static std::optional<Refspec> tryParse(const std::string& text);
-  static Refspec defaultFetch(const std::string& remoteName);
-
-  std::string toString() const;
-  bool matchesSource(const std::string& ref) const;
-  bool matchesDestination(const std::string& ref) const;
-  std::optional<std::string> mapToDestination(const std::string& sourceRef) const;
-  std::optional<std::string> mapToSource(const std::string& destinationRef) const;
-};
 
 enum class UrlScheme { Http, Https, Ssh, Git, File, Local, Unknown };
 
 struct RemoteUrl {
   std::string original;
   UrlScheme scheme = UrlScheme::Unknown;
+  std::string schemeName;
   std::string user;
+  std::string password;
+  bool hasUser = false;
+  bool hasPassword = false;
   std::string host;
   std::string port;
   std::string path;
@@ -44,7 +27,13 @@ struct RemoteUrl {
 
   bool isHttpFamily() const { return scheme == UrlScheme::Http || scheme == UrlScheme::Https; }
   bool isLocalFilesystem() const { return scheme == UrlScheme::File || scheme == UrlScheme::Local; }
+  std::string hostWithPort() const;
+  std::string withoutCredentials() const;
 };
+
+std::string percentDecode(const std::string& text);
+std::string anonymizeUrl(const std::string& url);
+bool isLocalUrl(const std::string& url);
 
 class Remote {
   private:

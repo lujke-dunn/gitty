@@ -39,8 +39,14 @@ class PushCommand : public Command {
     };
 
   private:
+    struct Lease {
+      std::string refName;
+      std::optional<std::string> expected;
+    };
+
     bool force = false;
-    bool forceWithLease = false;
+    bool leaseAll = false;
+    std::vector<Lease> leases;
     bool setUpstream = false;
     bool deleteRefs = false;
     bool pushTags = false;
@@ -65,6 +71,7 @@ class PushCommand : public Command {
     std::string buildPack(const std::vector<PlannedUpdate>& updates, const RefAdvertisement& advertisement,
                           const Database& database, size_t& objectCount) const;
     std::optional<std::string> trackingRefFor(const std::string& remoteRef) const;
+    std::optional<std::string> leaseExpectation(const std::string& remoteRef) const;
     void updateTrackingRefs(const std::vector<PlannedUpdate>& updates);
     void configureUpstream(const std::vector<PlannedUpdate>& updates);
     void printSummary(const std::vector<PlannedUpdate>& updates, const std::string& displayUrl) const;
@@ -74,7 +81,7 @@ class PushCommand : public Command {
     PushCommand();
     int execute() override;
 
-    static bool isAncestor(const Database& database, const std::string& ancestor, const std::string& descendant);
+    static bool isFastForward(const Database& database, const std::string& oldOid, const std::string& newOid);
     static std::string shortRefName(const std::string& refName);
 };
 
