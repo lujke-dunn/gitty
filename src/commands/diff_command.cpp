@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <map>
 #include <stack>
-#include <bits/regex_constants.h>
 
 DiffCommand::DiffCommand() {}
 

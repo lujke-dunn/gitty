@@ -1,23 +1,17 @@
-#include "../../include/core/remote.h"
+#include "core/remote.h"
 #include <stdexcept>
-#include <algorithm> 
 
 Remote::Remote(const std::string& remoteName, const std::string& remoteUrl) : name(remoteName), url(remoteUrl), fetchSpec("") {}
 
-Remote::Remote(const std::string& remoteName, const std::string& remoteUrl, const std::string& fetch) 
+Remote::Remote(const std::string& remoteName, const std::string& remoteUrl, const std::string& fetch)
   : name(remoteName), url(remoteUrl), fetchSpec(fetch) {}
 
-Remote Remote::fromConfig(Config& config, const std::string& remoteName) {
-  std::string section = "remote \"" + remoteName + "\"";
-
-  std::string url = config.get(section, "url"); 
-  if (url.empty()) {
-    throw std::runtime_error("Remote '" + remoteName + "' not found in config"); 
+Remote Remote::fromConfig(const Config& config, const std::string& remoteName) {
+  auto url = config.get("remote." + remoteName + ".url");
+  if (!url) {
+    throw std::runtime_error("'" + remoteName + "' does not appear to be a git repository");
   }
-
-  std::string fetchSpec = config.get(section, "fetch"); 
-
-  return Remote(remoteName, url, fetchSpec); 
+  return Remote(remoteName, *url, config.getOr("remote." + remoteName + ".fetch", ""));
 }
 
 bool Remote::isHTTP() const {
@@ -25,36 +19,28 @@ bool Remote::isHTTP() const {
 }
 
 bool Remote::isHTTPS() const {
-  return url.find("https://") == 0; 
+  return url.find("https://") == 0;
 }
 
 bool Remote::isSSH() const {
-  return url.find("ssh://") == 0 || url.find("git@") == 0; 
+  return url.find("ssh://") == 0 || url.find("git@") == 0;
 }
 
 bool Remote::isGitProtocol() const {
-  return url.find("git://") == 0;  
+  return url.find("git://") == 0;
 }
 
 std::string Remote::getServiceUrl(const std::string& service) const {
-  if (isHTTP() || isHTTPS()) { 
-    std::string baseUrl = url; 
-    
-    // we remove the .git due to remotes having different formats for e.g. 
-    // https://gh.com/user/repo.git or https:://gh.com/user/repo is also a valid format 
-    // for simplicity sake we just remove it. 
-    if (baseUrl.length() > 4 && baseUrl.substr(baseUrl.length() - 4) == ".git") {
-      baseUrl = baseUrl.substr(0, baseUrl.length() - 4); 
-    }
-
-    if (!baseUrl.empty() && baseUrl.back() == ('/')) {
-      baseUrl = baseUrl.substr(0, baseUrl.length() - 1); 
-    }
-
-    return baseUrl + ".git/info/refs?service=" + service; 
+  if (!isHTTP() && !isHTTPS()) {
+    throw std::runtime_error("unsupported remote URL '" + url + "': only http and https transports are available");
   }
 
-  // for now ssh parsing is a can of worms that i am quite afraid of so i'll do that later maybe... 
-  throw std::runtime_error("Only http and https remotes allowed sorry"); 
-
+  std::string baseUrl = url;
+  if (baseUrl.length() > 4 && baseUrl.substr(baseUrl.length() - 4) == ".git") {
+    baseUrl = baseUrl.substr(0, baseUrl.length() - 4);
+  }
+  if (!baseUrl.empty() && baseUrl.back() == '/') {
+    baseUrl.pop_back();
+  }
+  return baseUrl + ".git/info/refs?service=" + service;
 }

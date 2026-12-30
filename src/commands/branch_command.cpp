@@ -1,67 +1,62 @@
-#include "../../include/commands/branch_command.h"
-#include "../../include/commands/command_option.h"
-#include "../../include/core/refs.h"
-#include <iostream> 
-#include <filesystem>
+#include "commands/branch_command.h"
+#include "commands/command_option.h"
+#include "core/refs.h"
+#include "core/revision.h"
+#include <iostream>
 
-namespace fs = std::filesystem; 
+namespace {
+  constexpr const char* kHeadsPrefix = "refs/heads/";
+}
 
-BranchCommand::BranchCommand() {
+BranchCommand::BranchCommand() : deleteFlag(false) {
   addOption(std::make_unique<BoolOption>(
-    "-d", "--delete", &deleteFlag, "Commit message"
+    "-d", "--delete", &deleteFlag, "Delete a branch"
   ));
-
 }
 
 void BranchCommand::listBranches() {
-  fs::path branchesDir = gitPath / "refs/heads";
   Refs refs(gitPath);
-
   std::string currentBranch = refs.getCurrentBranch();
-  if (!fs::exists(branchesDir) || !fs::is_directory(branchesDir)) {
-    std::cerr << "Error: no branches" << std::endl; 
-    return; 
-  }
-  for (const auto& file : fs::directory_iterator(branchesDir)) {
-    if (file.path().stem().string() == currentBranch) {
-      std::cout << "* " << file.path().stem().string() << std::endl; 
-    } else {
-      std::cout << " " << file.path().stem().string() << std::endl;  
-    }
+  size_t prefixLength = std::string(kHeadsPrefix).size();
+
+  for (const auto& ref : refs.list(kHeadsPrefix)) {
+    std::string name = ref.name.substr(prefixLength);
+    std::cout << (name == currentBranch ? "* " : "  ") << name << std::endl;
   }
 }
-
 
 int BranchCommand::execute() {
   Refs refs(gitPath);
 
   if (positionalArgs.empty()) {
     listBranches();
-    return 0; 
-  }
-
-  if (deleteFlag && !positionalArgs.empty()) {
-    std::string branchName = positionalArgs[0];
-    std::string currentBranch = refs.getCurrentBranch();
-
-    if (branchName == currentBranch) {
-      std::cerr << "Error: cannot delete current branch '" << branchName << "'" << std::endl;
-      return 1;
-    }
-
-    refs.deleteBranch(branchName);
-    std::cout << "Deleted branch '" << branchName << "'" << std::endl;
     return 0;
   }
 
-  std::string branchName = positionalArgs[0];
-  std::string headCommit    = refs.getHeadCommit();
+  const std::string& branchName = positionalArgs[0];
 
-  if (headCommit.empty()) {
-    std::cerr << "Error: Cannot create branch - no commits yet" << std::endl;
-    return 1;
+  if (deleteFlag) {
+    if (branchName == refs.getCurrentBranch()) {
+      std::cerr << "error: cannot delete branch '" << branchName << "' used by worktree at '"
+                << rootPath.string() << "'" << std::endl;
+      return 1;
+    }
+    std::string oid = refs.getBranchCommit(branchName);
+    refs.deleteBranch(branchName);
+    std::cout << "Deleted branch " << branchName << " (was " << oid.substr(0, 7) << ")." << std::endl;
+    return 0;
   }
 
+  if (positionalArgs.size() > 1) {
+    refs.createBranch(branchName, RevisionResolver(gitPath).resolveCommit(positionalArgs[1]));
+    return 0;
+  }
+
+  std::string headCommit = refs.getHeadCommit();
+  if (headCommit.empty()) {
+    std::cerr << "fatal: not a valid object name: '" << refs.getCurrentBranch() << "'" << std::endl;
+    return 128;
+  }
   refs.createBranch(branchName, headCommit);
-  return 0; 
+  return 0;
 }

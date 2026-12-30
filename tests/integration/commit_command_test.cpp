@@ -58,7 +58,6 @@ protected:
         return runCommitWithAuthor(message, "Test User <test@example.com>");
     }
 
-    // Returns the OID stored in refs/heads/master, or "" if it doesn't exist yet.
     std::string readMasterRef() const {
         fs::path masterRef = gitPath / "refs" / "heads" / "master";
         if (!fs::exists(masterRef)) return "";
@@ -87,26 +86,16 @@ protected:
     }
 };
 
-
-/**
- * A successful commit returns exit code 0.
- */
 TEST_F(CommitCommandTest, SuccessfulCommitReturnsZero) {
     repo->writeFile("hello.txt", "hello world");
     runAdd({"hello.txt"});
     EXPECT_EQ(runCommit("initial commit"), 0);
 }
 
-/**
- * Attempting to commit with no staged files returns a non-zero exit code.
- */
 TEST_F(CommitCommandTest, CommitWithEmptyIndexReturnsNonZero) {
     EXPECT_NE(runCommit("initial commit"), 0);
 }
 
-/**
- * After a successful commit, refs/heads/master contains a valid 40-char hex OID.
- */
 TEST_F(CommitCommandTest, CommitWritesMasterRef) {
     repo->writeFile("file.txt", "data");
     runAdd({"file.txt"});
@@ -117,9 +106,6 @@ TEST_F(CommitCommandTest, CommitWritesMasterRef) {
     EXPECT_TRUE(std::all_of(oid.begin(), oid.end(), ::isxdigit));
 }
 
-/**
- * The commit object written to refs/heads/master exists on disk in the object database.
- */
 TEST_F(CommitCommandTest, CommitCreatesObjectOnDisk) {
     repo->writeFile("file.txt", "content");
     runAdd({"file.txt"});
@@ -128,9 +114,6 @@ TEST_F(CommitCommandTest, CommitCreatesObjectOnDisk) {
     EXPECT_TRUE(objectExists(readMasterRef()));
 }
 
-/**
- * The first commit in a repository prints "(root-commit)" to stdout.
- */
 TEST_F(CommitCommandTest, RootCommitOutputContainsRootCommitTag) {
     repo->writeFile("hello.txt", "hello");
     runAdd({"hello.txt"});
@@ -142,9 +125,6 @@ TEST_F(CommitCommandTest, RootCommitOutputContainsRootCommitTag) {
     EXPECT_NE(output.find("(root-commit)"), std::string::npos);
 }
 
-/**
- * Commits after the first do not print "(root-commit)".
- */
 TEST_F(CommitCommandTest, NonRootCommitDoesNotHaveRootCommitTag) {
     repo->writeFile("first.txt", "first");
     runAdd({"first.txt"});
@@ -160,9 +140,6 @@ TEST_F(CommitCommandTest, NonRootCommitDoesNotHaveRootCommitTag) {
     EXPECT_EQ(output.find("(root-commit)"), std::string::npos);
 }
 
-/**
- * The commit message appears in the output line.
- */
 TEST_F(CommitCommandTest, CommitOutputContainsMessage) {
     repo->writeFile("file.txt", "data");
     runAdd({"file.txt"});
@@ -174,10 +151,7 @@ TEST_F(CommitCommandTest, CommitOutputContainsMessage) {
     EXPECT_NE(output.find("add initial file"), std::string::npos);
 }
 
-/**
- * A commit message longer than 50 characters is truncated with "..." in the output.
- */
-TEST_F(CommitCommandTest, LongCommitMessageIsTruncatedInOutput) {
+TEST_F(CommitCommandTest, LongCommitSubjectIsPrintedInFull) {
     repo->writeFile("file.txt", "data");
     runAdd({"file.txt"});
 
@@ -187,12 +161,10 @@ TEST_F(CommitCommandTest, LongCommitMessageIsTruncatedInOutput) {
     runCommit(longMsg);
     const std::string output = testing::internal::GetCapturedStdout();
 
-    EXPECT_NE(output.find("..."), std::string::npos);
+    EXPECT_NE(output.find(longMsg), std::string::npos);
+    EXPECT_EQ(output.find("..."), std::string::npos);
 }
 
-/**
- * A multiline commit message uses only the first line in the output summary.
- */
 TEST_F(CommitCommandTest, MultilineMessageUsesFirstLineInOutput) {
     repo->writeFile("file.txt", "data");
     runAdd({"file.txt"});
@@ -205,9 +177,6 @@ TEST_F(CommitCommandTest, MultilineMessageUsesFirstLineInOutput) {
     EXPECT_EQ(output.find("second line"), std::string::npos);
 }
 
-/**
- * Each successive commit stores a different OID in refs/heads/master.
- */
 TEST_F(CommitCommandTest, MasterRefChangesWithEachCommit) {
     repo->writeFile("first.txt", "first");
     runAdd({"first.txt"});
@@ -224,9 +193,6 @@ TEST_F(CommitCommandTest, MasterRefChangesWithEachCommit) {
     EXPECT_TRUE(objectExists(secondOid));
 }
 
-/**
- * Committing multiple staged files in one commit succeeds.
- */
 TEST_F(CommitCommandTest, CommitWithMultipleFiles) {
     repo->writeFile("a.txt", "aaa");
     repo->writeFile("b.txt", "bbb");
@@ -237,9 +203,6 @@ TEST_F(CommitCommandTest, CommitWithMultipleFiles) {
     EXPECT_TRUE(objectExists(readMasterRef()));
 }
 
-/**
- * Files in subdirectories are committed correctly.
- */
 TEST_F(CommitCommandTest, CommitWithSubdirectoryFiles) {
     repo->writeFile("src/main.cpp", "int main() {}");
     repo->writeFile("src/util.cpp", "void util() {}");
@@ -249,9 +212,6 @@ TEST_F(CommitCommandTest, CommitWithSubdirectoryFiles) {
     EXPECT_TRUE(objectExists(readMasterRef()));
 }
 
-/**
- * Real git identifies our generated commit objects as type "commit".
- */
 TEST_F(CommitCommandTest, GitCanReadCommitType) {
     repo->writeFile("readme.txt", "Hello World");
     runAdd({"readme.txt"});
@@ -264,9 +224,6 @@ TEST_F(CommitCommandTest, GitCanReadCommitType) {
     EXPECT_EQ(output, "commit");
 }
 
-/**
- * Real git can extract the original commit message from our generated commit object.
- */
 TEST_F(CommitCommandTest, GitCanReadCommitMessage) {
     repo->writeFile("file.txt", "content");
     runAdd({"file.txt"});
@@ -276,9 +233,6 @@ TEST_F(CommitCommandTest, GitCanReadCommitMessage) {
     EXPECT_NE(output.find("my important message"), std::string::npos);
 }
 
-/**
- * The second commit stores the first commit's OID as its parent field.
- */
 TEST_F(CommitCommandTest, SecondCommitHasFirstCommitAsParent) {
     repo->writeFile("first.txt", "first");
     runAdd({"first.txt"});
@@ -294,9 +248,6 @@ TEST_F(CommitCommandTest, SecondCommitHasFirstCommitAsParent) {
     EXPECT_NE(output.find("parent " + firstOid), std::string::npos);
 }
 
-/**
- * The root commit has no parent field in its object content.
- */
 TEST_F(CommitCommandTest, RootCommitHasNoParentField) {
     repo->writeFile("file.txt", "content");
     runAdd({"file.txt"});

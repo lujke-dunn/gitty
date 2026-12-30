@@ -1,76 +1,86 @@
 #ifndef CONFIG_H
-#define CONFIG_H 
+#define CONFIG_H
 
+#include <filesystem>
+#include <optional>
+#include <stdexcept>
 #include <string>
-#include <map>
-#include <fstream> 
-#include <sstream>
+#include <vector>
 
-/**
- * Manages Git configuration in INI format, this can be found in .git/config.
- *
- * Parses .git/config and provides access to repo specific configurations.
- *
- * supports sections, kv-pairs, and comments.
- *
- * @example
- * [core]
- *   repositoryformatversion = 0
- * [user]
- *   name  = Luke Dunn
- *   email = lukedunn011@gmail.com
- *   # email me :)
- *
- * This config is overridden by environment variables and global git config.
- * As I'm writing this, this behaviour does not seem correct; i don't even think it's inline with git spec
- * TODO fix that haha.
- */
+namespace fs = std::filesystem;
+
+class ConfigError : public std::runtime_error {
+  public:
+    explicit ConfigError(const std::string& message);
+};
+
+struct ConfigKey {
+  std::string section;
+  std::string subsection;
+  std::string key;
+
+  static ConfigKey parse(const std::string& name);
+  static ConfigKey parseSection(const std::string& name);
+};
+
 class Config {
-  private: 
-    std::map<std::string, std::map<std::string, std::string>> data;
-    std::string configPath;
+  private:
+    struct SectionHeader {
+      std::string section;
+      std::string subsection;
+      size_t line;
+    };
 
-    std::string trim(const std::string& str);
-    void parseLine(const std::string& line, std::string& currentSection); 
+    struct Entry {
+      std::string section;
+      std::string subsection;
+      std::string key;
+      std::string value;
+      bool hasValue;
+      size_t header;
+      size_t firstLine;
+      size_t lastLine;
+    };
+
+    struct Layer {
+      fs::path path;
+      std::vector<std::string> lines;
+      std::vector<SectionHeader> headers;
+      std::vector<Entry> entries;
+    };
+
+    std::vector<Layer> layers;
+
+    static Layer loadLayer(const fs::path& path);
+    static void parseLayer(Layer& layer);
+
+    Layer& local();
+    const Layer& local() const;
+    std::vector<const Entry*> localMatches(const ConfigKey& key) const;
+    void insertEntry(const ConfigKey& key, const std::string& value);
+    void eraseLines(std::vector<std::pair<size_t, size_t>> ranges);
+    void persistLocal();
 
   public:
-    /**
-     * Constructs a config and loads from the specified file.
-     * If the file doesn't exist create an empty config.
-     *
-     * @param path to the config file (.git/config)
-     */
-    Config(const std::string& path);
+    explicit Config(const fs::path& localPath, const std::vector<fs::path>& lowerPriorityPaths = {});
 
-    /**
-     * Loads configuration from the file.
-     * Silently succeeds if file doesn't exist (creates empty).
-     */
-    void load();
+    static Config forRepository(const fs::path& gitDir);
+    static std::vector<fs::path> globalConfigPaths();
 
-    /**
-     * gets config value from .git/config
-     *
-     * @param section name (e.g. core, or user)
-     * @param key name (e.g. name, email, or editor)
-     * @return the value as a string or empty string if not found.
-     */
-    std::string get(const std::string& section, const std::string& key);
+    const fs::path& getLocalPath() const;
 
-    /**
-     * sets a config value in memory.
-     * does not write to disk until save() is called.
-     *
-     * @param section name (e.g. core, user, etc)
-     * @param key name (e.g. name, email, editor, etc)
-     * @param value you want associated with key
-     */
-    void set(const std::string& section, const std::string& key, const std::string& value);
+    std::optional<std::string> get(const std::string& name) const;
+    std::string getOr(const std::string& name, const std::string& fallback) const;
+    std::vector<std::string> getAll(const std::string& name) const;
+    std::optional<bool> getBool(const std::string& name) const;
+    std::vector<std::string> subsections(const std::string& section) const;
 
-    /**
-     * writes current config to disk, creates or overwrites config file.
-     */
-    void save();
+    void set(const std::string& name, const std::string& value);
+    void add(const std::string& name, const std::string& value);
+    bool unset(const std::string& name);
+    size_t unsetAll(const std::string& name);
+    bool removeSection(const std::string& sectionName);
+    bool renameSection(const std::string& oldName, const std::string& newName);
 };
 
 #endif
