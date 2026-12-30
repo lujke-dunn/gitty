@@ -28,6 +28,8 @@ add_library(gitty_core STATIC
         src/core/author.cpp
         src/core/commit.cpp
         src/core/index.cpp
+        src/core/ignore.cpp
+        src/core/pathspec.cpp
         src/core/object_util.cpp
         src/core/object_walker.cpp
         src/core/pack_file.cpp
@@ -82,6 +84,7 @@ add_executable(gitty_tests
         tests/unit/config_test.cpp
         tests/unit/refs_test.cpp
         tests/unit/revision_test.cpp
+        tests/unit/ignore_test.cpp
 )
 target_link_libraries(gitty_tests
         gitty_core
