@@ -440,7 +440,8 @@ Author CommitCommand::resolveAuthor(const Database& database, const std::optiona
 }
 
 void CommitCommand::stageTrackedChanges(Database& database) {
-  Index index(gitPath);
+  Index index(gitPath, rootPath);
+  index.lockForUpdate();
   Workspace workspace(rootPath);
   std::vector<std::string> removed;
   std::vector<std::pair<std::string, mode_t>> modified;
@@ -464,6 +465,7 @@ void CommitCommand::stageTrackedChanges(Database& database) {
   for (const auto& path : removed) {
     index.remove(path);
   }
+  index.writeUpdates();
 }
 
 std::string CommitCommand::writeTree(Database& database, const Index& index) const {
@@ -529,7 +531,7 @@ int CommitCommand::execute() {
     if (stageAll) {
       stageTrackedChanges(database);
     }
-    Index index(gitPath);
+    Index index(gitPath, rootPath);
     std::string treeOid = writeTree(database, index);
 
     std::vector<std::string> parents;

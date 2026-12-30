@@ -55,13 +55,12 @@ namespace {
   }
 }
 
-CheckoutCommand::CheckoutCommand() : force(false), quiet(false), detach(false), sawSeparator(false) {
+CheckoutCommand::CheckoutCommand() : force(false), quiet(false), detach(false) {
   addOption(std::make_unique<StringOption>("-b", "", &newBranch, "Create and checkout a new branch"));
   addOption(std::make_unique<StringOption>("-B", "", &resetBranch, "Create/reset and checkout a branch"));
   addOption(std::make_unique<BoolOption>("-f", "--force", &force, "Force checkout (throw away local modifications)"));
   addOption(std::make_unique<BoolOption>("-q", "--quiet", &quiet, "Suppress progress reporting"));
   addOption(std::make_unique<BoolOption>("", "--detach", &detach, "Detach HEAD at named commit"));
-  addOption(std::make_unique<SeparatorOption>(&separatorArgs, &sawSeparator, "Separate revisions from paths"));
 }
 
 std::optional<std::string> CheckoutCommand::expandPreviousBranch(const std::string& argument) const {
@@ -193,6 +192,7 @@ int CheckoutCommand::checkoutPaths(const std::optional<std::string>& revision,
       updated++;
     }
   }
+  updater.writeIndex();
 
   if (reportCount && !quiet) {
     std::cerr << "Updated " << updated << " " << pluralPaths(updated) << " from " << sourceLabel << std::endl;
@@ -218,6 +218,7 @@ bool CheckoutCommand::mergeWorkingTree(const std::string& newCommit, bool skipMe
       std::cerr << error.what();
       return false;
     }
+    updater.writeIndex();
     if (!quiet && !force) {
       std::cout << formatLocalChanges(updater.localChanges(target)) << std::flush;
     }
@@ -361,21 +362,23 @@ int CheckoutCommand::execute() {
 
   std::optional<std::string> revision;
   std::vector<std::string> pathspecs;
+  bool separated = sawSeparator();
+  std::vector<std::string> leading = argumentsBeforeSeparator();
 
-  if (sawSeparator) {
-    if (positionalArgs.size() > 1) {
-      throw std::runtime_error("only one reference expected, " + std::to_string(positionalArgs.size()) + " given.");
+  if (separated) {
+    if (leading.size() > 1) {
+      throw std::runtime_error("only one reference expected, " + std::to_string(leading.size()) + " given.");
     }
-    if (!positionalArgs.empty()) {
-      revision = positionalArgs[0];
+    if (!leading.empty()) {
+      revision = leading[0];
     }
-    pathspecs = separatorArgs;
-  } else if (!positionalArgs.empty()) {
-    if (creating || detach || isTreeish(positionalArgs[0])) {
-      revision = positionalArgs[0];
-      pathspecs.assign(positionalArgs.begin() + 1, positionalArgs.end());
+    pathspecs = argumentsAfterSeparator();
+  } else if (!leading.empty()) {
+    if (creating || detach || isTreeish(leading[0])) {
+      revision = leading[0];
+      pathspecs.assign(leading.begin() + 1, leading.end());
     } else {
-      pathspecs = positionalArgs;
+      pathspecs = leading;
     }
   }
 
@@ -395,7 +398,7 @@ int CheckoutCommand::execute() {
   }
 
   if (!pathspecs.empty()) {
-    return checkoutPaths(revision, pathspecs, !sawSeparator);
+    return checkoutPaths(revision, pathspecs, !separated);
   }
 
   std::string targetName = revision.value_or("HEAD");
@@ -403,7 +406,7 @@ int CheckoutCommand::execute() {
   try {
     target = resolveSwitchTarget(targetName);
   } catch (const RevisionError&) {
-    if (sawSeparator) {
+    if (separated) {
       throw std::runtime_error("invalid reference: " + targetName);
     }
     std::cerr << "error: pathspec '" << targetName << "' did not match any file(s) known to git" << std::endl;

@@ -162,6 +162,7 @@ void Index::load() {
   unmerged.clear();
   fileTimestamp.reset();
   dirty = false;
+  upToDate.clear();
 
   std::ifstream file(indexPath, std::ios::binary);
   if (!file.is_open()) {
@@ -342,6 +343,9 @@ std::string Index::serialize() const {
 
 void Index::smudgeRacyEntries(const IndexTimestamp& writeTime) {
   for (auto& [path, entry] : entries) {
+    if (upToDate.count(path) != 0) {
+      continue;
+    }
     if (!(entry.mtime() < writeTime) && !(entry.mtime_sec == 0 && entry.mtime_nsec == 0)) {
       entry.size = 0;
     }
@@ -356,6 +360,7 @@ void Index::writeTo(LockFile& target) {
   target.commit();
   fileTimestamp = fileModificationTime(indexPath);
   dirty = false;
+  upToDate.clear();
 }
 
 void Index::persist() {
@@ -397,6 +402,11 @@ void Index::add(const IndexEntry& entry) {
   IndexEntry stored = entry;
   stored.flags = static_cast<uint16_t>(stored.flags & ~(kNameMask | IndexEntry::kExtendedFlag | IndexEntry::kStageMask));
   entries[stored.path] = stored;
+  if (stored.mtime_sec != 0 || stored.mtime_nsec != 0) {
+    upToDate.insert(stored.path);
+  } else {
+    upToDate.erase(stored.path);
+  }
   persist();
 }
 
@@ -493,5 +503,6 @@ void Index::refreshStat(const std::string& path, const struct stat& st) {
     return;
   }
   it->second.updateStat(st);
+  upToDate.insert(path);
   dirty = true;
 }

@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
@@ -81,6 +82,7 @@ class Index {
     std::optional<IndexTimestamp> fileTimestamp;
     std::unique_ptr<LockFile> lock;
     bool dirty = false;
+    std::set<std::string> upToDate;
 
     void load();
     void parse(const std::string& data);

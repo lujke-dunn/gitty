@@ -19,8 +19,6 @@ class CheckoutCommand : public Command {
     bool force;
     bool quiet;
     bool detach;
-    bool sawSeparator;
-    std::vector<std::string> separatorArgs;
 
     std::optional<std::string> expandPreviousBranch(const std::string& argument) const;
     bool isTreeish(const std::string& argument) const;

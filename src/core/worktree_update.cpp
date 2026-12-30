@@ -142,7 +142,13 @@ WorktreeUpdateError::WorktreeUpdateError(WorktreeConflicts conflicts, const Work
 : std::runtime_error(conflicts.format(options)), conflicts(std::move(conflicts)) {}
 
 WorktreeUpdater::WorktreeUpdater(const fs::path& workTree, const fs::path& gitDir)
-: workTree(workTree), gitDir(gitDir), database(gitDir / "objects"), index(gitDir) {}
+: workTree(workTree), gitDir(gitDir), database(gitDir / "objects"), index(gitDir, workTree) {
+  index.lockForUpdate();
+}
+
+void WorktreeUpdater::writeIndex() {
+  index.writeUpdates();
+}
 
 std::optional<TreeEntry> WorktreeUpdater::indexEntry(const std::string& path) const {
   const auto& entries = index.getEntries();

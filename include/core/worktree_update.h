@@ -75,6 +75,7 @@ class WorktreeUpdater {
     WorktreeUpdater(const fs::path& workTree, const fs::path& gitDir);
 
     Index& getIndex() { return index; }
+    void writeIndex();
     const Index& getIndex() const { return index; }
 
     WorktreeUpdatePlan planTwoWayMerge(const TreeFiles& current, const TreeFiles& target,
