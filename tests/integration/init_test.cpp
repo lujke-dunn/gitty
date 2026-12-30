@@ -129,7 +129,7 @@ TEST(InitTest, PrintsSuccessMessage) {
 
     std::string output = testing::internal::GetCapturedStdout();
 
-    EXPECT_TRUE(output.find("Initialized empty git repository") != std::string::npos);
+    EXPECT_TRUE(output.find("Initialized empty Git repository") != std::string::npos);
     EXPECT_TRUE(output.find(".git") != std::string::npos);
 }
 
