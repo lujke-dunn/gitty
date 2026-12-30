@@ -89,7 +89,6 @@ class DiffCommand : public Command {
 
   public:
     DiffCommand();
-    void parseArgs(int argc, char* argv[]) override;
     int execute() override;
 
     static std::string quotePath(const std::string& path);

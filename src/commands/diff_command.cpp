@@ -126,9 +126,9 @@ std::string toLower(std::string text) {
   return text;
 }
 
-std::size_t parseContext(const std::string& value, const std::string& option) {
+std::size_t parseContext(const std::string& value) {
   if (value.empty() || !std::all_of(value.begin(), value.end(), [](unsigned char c) { return std::isdigit(c); })) {
-    throw std::runtime_error("option '" + option + "' expects a numerical value");
+    throw OptionError("expects a numerical value");
   }
   return static_cast<std::size_t>(std::stoul(value));
 }
@@ -172,62 +172,69 @@ class PagerSession {
 
 }
 
-DiffCommand::DiffCommand() {}
-
-void DiffCommand::parseArgs(int argc, char* argv[]) {
-  for (int i = 1; i < argc; i++) {
-    std::string arg = argv[i];
-    if (sawDashDash) {
-      pathArgs.push_back(arg);
-    } else if (arg == "--") {
-      sawDashDash = true;
-    } else if (arg == "--cached" || arg == "--staged") {
-      cached = true;
-    } else if (arg == "--stat") {
-      format = OutputFormat::Stat;
-    } else if (arg == "--numstat") {
-      format = OutputFormat::NumStat;
-    } else if (arg == "--shortstat") {
-      format = OutputFormat::ShortStat;
-    } else if (arg == "--name-only") {
-      format = OutputFormat::NameOnly;
-    } else if (arg == "--name-status") {
-      format = OutputFormat::NameStatus;
-    } else if (arg == "-p" || arg == "-u" || arg == "--patch") {
-      format = OutputFormat::Patch;
-    } else if (arg == "-q" || arg == "--quiet") {
-      format = OutputFormat::Quiet;
-      exitCode = true;
-    } else if (arg == "--exit-code") {
-      exitCode = true;
-    } else if (arg == "--color" || arg == "--color=always") {
-      colorMode = ColorMode::Always;
-    } else if (arg == "--color=auto") {
-      colorMode = ColorMode::Auto;
-    } else if (arg == "--no-color" || arg == "--color=never") {
-      colorMode = ColorMode::Never;
-    } else if (arg == "-M" || arg == "--find-renames") {
-      detectRenames = true;
-    } else if (arg == "--no-renames") {
-      detectRenames = false;
-    } else if (arg == "--minimal") {
-      diffOptions.minimal = true;
-    } else if (arg == "--indent-heuristic") {
-      diffOptions.indentHeuristic = true;
-    } else if (arg == "--no-indent-heuristic") {
-      diffOptions.indentHeuristic = false;
-    } else if (arg.rfind("--unified=", 0) == 0) {
-      diffOptions.context = parseContext(arg.substr(10), "--unified");
-    } else if (arg == "--unified" && i + 1 < argc) {
-      diffOptions.context = parseContext(argv[++i], "--unified");
-    } else if (arg.rfind("-U", 0) == 0 && arg.size() > 2) {
-      diffOptions.context = parseContext(arg.substr(2), "-U");
-    } else if (arg.size() > 1 && arg[0] == '-') {
-      throw std::runtime_error("unknown option: " + arg);
-    } else {
-      revisionArgs.push_back(arg);
+DiffCommand::DiffCommand() {
+  auto setFormat = [this](OutputFormat value) {
+    return [this, value](const std::optional<std::string>&) { format = value; };
+  };
+  auto setContext = [this](const std::optional<std::string>& value) {
+    if (value) {
+      diffOptions.context = parseContext(*value);
     }
-  }
+  };
+  addOption(std::make_unique<BoolOption>("", "--cached", &cached, "compare the index with a commit"));
+  addOption(std::make_unique<BoolOption>("", "--staged", &cached, "synonym for --cached"));
+  addOption(std::make_unique<CallbackOption>("-p", "--patch", "generate patch", ArgumentMode::None,
+                                             setFormat(OutputFormat::Patch)));
+  addOption(std::make_unique<CallbackOption>("-u", "", "synonym for -p", ArgumentMode::None,
+                                             setFormat(OutputFormat::Patch)));
+  addOption(std::make_unique<CallbackOption>("-U", "--unified", "generate diffs with <n> lines context",
+                                             ArgumentMode::Optional, setContext, nullptr, "<n>"));
+  addOption(std::make_unique<CallbackOption>("", "--stat", "output diffstat", ArgumentMode::None,
+                                             setFormat(OutputFormat::Stat)));
+  addOption(std::make_unique<CallbackOption>("", "--numstat", "machine friendly --stat", ArgumentMode::None,
+                                             setFormat(OutputFormat::NumStat)));
+  addOption(std::make_unique<CallbackOption>("", "--shortstat", "output only the last line of --stat",
+                                             ArgumentMode::None, setFormat(OutputFormat::ShortStat)));
+  addOption(std::make_unique<CallbackOption>("", "--name-only", "show only names of changed files",
+                                             ArgumentMode::None, setFormat(OutputFormat::NameOnly)));
+  addOption(std::make_unique<CallbackOption>("", "--name-status", "show only names and status of changed files",
+                                             ArgumentMode::None, setFormat(OutputFormat::NameStatus)));
+  addOption(std::make_unique<CallbackOption>("-q", "--quiet", "disable all output of the program", ArgumentMode::None,
+                                             [this](const std::optional<std::string>&) {
+                                               format = OutputFormat::Quiet;
+                                               exitCode = true;
+                                             }));
+  addOption(std::make_unique<BoolOption>("", "--exit-code", &exitCode,
+                                         "exit with 1 if there were differences, 0 otherwise"));
+  addOption(std::make_unique<CallbackOption>(
+      "", "--color", "show colored diff", ArgumentMode::Optional,
+      [this](const std::optional<std::string>& value) {
+        std::string when = toLower(value.value_or("always"));
+        if (when == "always" || when == "true" || when == "yes" || when == "on") {
+          colorMode = ColorMode::Always;
+        } else if (when == "never" || when == "false" || when == "no" || when == "off") {
+          colorMode = ColorMode::Never;
+        } else if (when == "auto") {
+          colorMode = ColorMode::Auto;
+        } else {
+          throw std::runtime_error("invalid color value: " + *value);
+        }
+      },
+      [this] { colorMode = ColorMode::Never; }, "<when>"));
+  addOption(std::make_unique<CallbackOption>("-M", "--find-renames", "detect renames", ArgumentMode::Optional,
+                                             [this](const std::optional<std::string>&) { detectRenames = true; },
+                                             nullptr, "<n>"));
+  addOption(std::make_unique<CallbackOption>("", "--renames", "detect renames", ArgumentMode::None,
+                                             [this](const std::optional<std::string>&) { detectRenames = true; },
+                                             [this] { detectRenames = false; }));
+  addOption(std::make_unique<CallbackOption>("", "--minimal", "produce the smallest possible diff",
+                                             ArgumentMode::None,
+                                             [this](const std::optional<std::string>&) { diffOptions.minimal = true; },
+                                             [this] { diffOptions.minimal = false; }));
+  addOption(std::make_unique<CallbackOption>(
+      "", "--indent-heuristic", "heuristic to shift diff hunk boundaries for easy reading", ArgumentMode::None,
+      [this](const std::optional<std::string>&) { diffOptions.indentHeuristic = true; },
+      [this] { diffOptions.indentHeuristic = false; }));
 }
 
 std::vector<std::string> DiffCommand::pathspecs() const {
@@ -1063,6 +1070,9 @@ std::string DiffCommand::pagerCommand() const {
 }
 
 int DiffCommand::execute() {
+  revisionArgs = argumentsBeforeSeparator();
+  pathArgs = argumentsAfterSeparator();
+  sawDashDash = sawSeparator();
   database = std::make_unique<Database>(dbPath);
   std::vector<FilePair> pairs = collectPairs();
 

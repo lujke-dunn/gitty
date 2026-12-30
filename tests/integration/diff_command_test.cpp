@@ -292,8 +292,9 @@ TEST_F(DiffCommandTest, AmbiguousAndUnknownArgumentsFail) {
 
   testing::internal::CaptureStderr();
   diff({"--bogus"}, &exitCode);
-  testing::internal::GetCapturedStderr();
-  EXPECT_EQ(exitCode, 128);
+  error = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(exitCode, 129);
+  EXPECT_NE(error.find("unknown option"), std::string::npos);
 }
 
 TEST_F(DiffCommandTest, ExactRenamesInCachedDiff) {
