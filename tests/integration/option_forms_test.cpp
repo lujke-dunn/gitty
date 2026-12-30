@@ -2,6 +2,7 @@
 #include "cli_helper.h"
 #include "commands/command_factory.h"
 #include "commands/command_option.h"
+#include <fstream>
 #include <memory>
 
 namespace fs = std::filesystem;
@@ -226,6 +227,25 @@ TEST_F(OptionFormsTest, PushCombinedShortFlagsAndForceWithLeaseExpectation) {
     CliResult leased = runGitty({"push", "--force-with-lease=main:" + published, "origin", "main"});
     EXPECT_EQ(leased.code, 0) << leased.err;
     EXPECT_EQ(git("--git-dir=remote.git rev-parse refs/heads/main"), git("rev-parse HEAD"));
+}
+
+TEST_F(OptionFormsTest, CheckoutTakesTheIndexLockBeforeTouchingTheWorktree) {
+    commitFile("a.txt", "one\n", "one");
+    ASSERT_EQ(runGitty({"branch", "other"}).code, 0);
+    commitFile("a.txt", "two\n", "two");
+    std::ofstream(root / ".git" / "index.lock") << "";
+    CliResult locked = runGitty({"checkout", "other"});
+    EXPECT_EQ(locked.code, 128);
+    EXPECT_NE(locked.err.find("index.lock': File exists."), std::string::npos) << locked.err;
+    EXPECT_EQ(repo.readFile("a.txt"), "two\n");
+    fs::remove(root / ".git" / "index.lock");
+
+    CliResult switched = runGitty({"checkout", "-q", "other"});
+    ASSERT_EQ(switched.code, 0) << switched.err;
+    EXPECT_EQ(repo.readFile("a.txt"), "one\n");
+    EXPECT_FALSE(fs::exists(root / ".git" / "index.lock"));
+    EXPECT_EQ(git("status --porcelain"), "");
+    EXPECT_EQ(git("diff-files --name-only"), "");
 }
 
 TEST_F(OptionFormsTest, HelpListsEveryCoreCommand) {

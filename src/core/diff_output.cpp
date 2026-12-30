@@ -1,4 +1,5 @@
 #include "core/diff_output.h"
+#include "core/output.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -15,12 +16,12 @@ constexpr std::size_t kAbbrevLength = 7;
 constexpr int kDefaultStatWidth = 80;
 
 const char* const kZeroOid = "0000000000000000000000000000000000000000";
-const char* const kMetaColor = "\033[1m";
-const char* const kFragColor = "\033[36m";
-const char* const kOldColor = "\033[31m";
-const char* const kNewColor = "\033[32m";
+const char* const kMetaColor = ansi::kBold;
+const char* const kFragColor = ansi::kCyan;
+const char* const kOldColor = ansi::kRed;
+const char* const kNewColor = ansi::kGreen;
 const char* const kWhitespaceColor = "\033[41m";
-const char* const kResetColor = "\033[m";
+const char* const kResetColor = ansi::kReset;
 
 bool isSpace(char c) {
   return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';

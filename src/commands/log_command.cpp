@@ -15,10 +15,6 @@ namespace {
   const char* kSeparatorHint =
       "Use '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'";
 
-  bool startsWith(const std::string& text, const std::string& prefix) {
-    return text.rfind(prefix, 0) == 0;
-  }
-
   bool allDigits(const std::string& text) {
     return !text.empty() && std::all_of(text.begin(), text.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)); });
   }
