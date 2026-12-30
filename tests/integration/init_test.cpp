@@ -3,32 +3,23 @@
 #include "core/workspace.h"
 #include "commands/init_command.h"
 #include <filesystem>
+#include <fstream>
 
 namespace fs = std::filesystem;
 
-
-/**
- * A basic test of the git init command should create a .git folder on successful execution
- */
 TEST(InitTest, CreatesGitDirectory) {
     TestRepo repo;
 
-    // create an init command object and run its execute command
     InitCommand cmd(repo.getPath());
     int result = cmd.execute();
 
-    // expect that the command throws no errors
     EXPECT_EQ(result, 0);
 
-    // expect that a ".git" directory has been made and is of directory type
     fs::path gitDir = fs::path(repo.getPath()) / ".git";
     EXPECT_TRUE(fs::exists(gitDir));
     EXPECT_TRUE(fs::is_directory(gitDir));
 }
 
-/**
- * Ensure object directory has been created
- */
 TEST(InitTest, CreatesObjectsDirectory) {
     TestRepo repo;
 
@@ -42,9 +33,6 @@ TEST(InitTest, CreatesObjectsDirectory) {
     EXPECT_TRUE(fs::is_directory(objectsDir));
 }
 
-/**
- * Ensure refs and remote head directory has been made
- */
 TEST(InitTest, CreatesRefsHeadsDirectory) {
     TestRepo repo;
 
@@ -58,9 +46,6 @@ TEST(InitTest, CreatesRefsHeadsDirectory) {
     EXPECT_TRUE(fs::is_directory(refsHeads));
 }
 
-/**
- * Ensure a HEAD file has been created
- */
 TEST(InitTest, CreatesHeadFile) {
     TestRepo repo;
 
@@ -78,9 +63,6 @@ TEST(InitTest, CreatesHeadFile) {
     EXPECT_EQ(content, "ref: refs/heads/master");
 }
 
-/**
- * Ensure there is a config file which contains the repository version format
- */
 TEST(InitTest, ConfigContainsRepositoryVersion) {
     TestRepo repo;
 
@@ -96,9 +78,6 @@ TEST(InitTest, ConfigContainsRepositoryVersion) {
     EXPECT_TRUE(content.find("repositoryformatversion") != std::string::npos);
 }
 
-/**
- * Ensure gitty doesn't stomp over already populated file on repository init
- */
 TEST(InitTest, CanInitOnNonEmptyDirectory) {
     TestRepo repo;
 
@@ -115,10 +94,6 @@ TEST(InitTest, CanInitOnNonEmptyDirectory) {
     fs::path gitDir = fs::path(repo.getPath()) / ".git";
     EXPECT_TRUE(fs::exists(gitDir));
 }
-
-/**
- * Ensure git can read gitty repo format to ensure consistency with git
- */
 
 TEST(InitTest, GitCanReadGittyRepo) {
     TestRepo repo;
@@ -144,9 +119,6 @@ TEST(InitTest, GitCanReadGittyRepo) {
         || result.find("No commit yet") != std::string::npos);
 }
 
-/**
- * Ensure initialization message is correct
- */
 TEST(InitTest, PrintsSuccessMessage) {
     TestRepo repo;
 
@@ -161,10 +133,6 @@ TEST(InitTest, PrintsSuccessMessage) {
     EXPECT_TRUE(output.find(".git") != std::string::npos);
 }
 
-/**
- * Ensure gitty init works when a repo is already
- * initialized and does not stomp over preconfigured items within the repository
- */
 TEST(InitTest, CanReinitializeExistingRepo) {
     TestRepo repo;
 
@@ -178,42 +146,32 @@ TEST(InitTest, CanReinitializeExistingRepo) {
 
     EXPECT_EQ(result, 0);
 
-    // .git should still exist (hopefully)
     fs::path gitDir = fs::path(repo.getPath()) / ".git";
     EXPECT_TRUE(fs::exists(gitDir));
 
-    // test.txt with my very important passwords should be left untouched
     std::string content = repo.readFile("test.txt");
     EXPECT_EQ(content, "my passwords");
 
-    // folder structure should still exist
     EXPECT_TRUE(fs::exists(gitDir / "objects"));
     EXPECT_TRUE(fs::exists(gitDir / "refs"));
     EXPECT_TRUE(fs::exists(gitDir / "HEAD"));
 
 }
 
-/**
- * Ensure gitty init works when a repo is already
- * initialized and does not stomp over preconfigured items within the repository
- */
 TEST(InitTest, DoesNotDestroyExistingGitDirectory) {
     TestRepo repo;
 
     InitCommand cmd1(repo.getPath());
     cmd1.execute();
 
-    // create a custom marker file that technically shouldn't be there but...
     fs::path customFile = fs::path(repo.getPath()) / ".git" / "marker_file.txt";
     std::ofstream marker(customFile);
     marker << "I will survive! yeah yeah yeah";
     marker.close();
 
-    // reinitialize
     InitCommand cmd2(repo.getPath());
     cmd2.execute();
 
-    // marker file should still exist
     EXPECT_TRUE(fs::exists(customFile));
 
     std::ifstream file(customFile);
@@ -222,5 +180,3 @@ TEST(InitTest, DoesNotDestroyExistingGitDirectory) {
 
     EXPECT_EQ(content, "I will survive! yeah yeah yeah");
 }
-
-

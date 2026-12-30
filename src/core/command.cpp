@@ -1,73 +1,62 @@
-#include "../../include/commands/command.h"
-#include <iostream> 
+#include "commands/command.h"
+#include <cstdlib>
+#include <iostream>
 
-Command::Command() {
-  setupPaths(); 
+namespace {
+  constexpr int kFatalExitCode = 128;
 }
 
 void Command::addOption(std::unique_ptr<CommandOption> option) {
-  options.push_back(std::move(option)); 
+  options.push_back(std::move(option));
 }
 
 std::string Command::getConfigValue(const std::string& section, const std::string& key, const std::string& defaultValue) {
-  if (!config) return defaultValue; 
-  std::string value = config->get(section, key); 
-  return value.empty() ? defaultValue : value; 
+  if (!config) return defaultValue;
+  return config->getOr(section + "." + key, defaultValue);
 }
 
 std::string Command::getEditor() {
-  std::string editor = getConfigValue("core", "editor"); 
+  if (const char* gitEditor = std::getenv("GIT_EDITOR")) return gitEditor;
+
+  std::string editor = getConfigValue("core", "editor");
   if (!editor.empty()) return editor;
 
-  const char* git_editor = std::getenv("GIT_EDITOR");
-  if (git_editor) return std::string(git_editor); 
+  if (const char* visual = std::getenv("VISUAL")) return visual;
+  if (const char* editorEnv = std::getenv("EDITOR")) return editorEnv;
 
-  const char* visual = std::getenv("VISUAL"); 
-  if (visual) return std::string(visual); 
-
-  const char* editor_env = std::getenv("EDITOR"); 
-  if (editor_env) return std::string(editor_env); 
-
-  return "nvim"; 
+  return "vi";
 }
 
-void Command::setupPaths() {
-  rootPath = fs::current_path(); 
-  gitPath  = rootPath / ".git"; 
-  dbPath   = gitPath / "objects"; 
+void Command::openRepository() {
+  repository = Repository::discoverFromCwd();
+  rootPath = repository->getWorkTree();
+  gitPath = repository->getGitDir();
+  dbPath = repository->getObjectsDir();
+  config = std::make_unique<Config>(Config::forRepository(gitPath));
+}
 
-  fs::path configPath = gitPath / "config"; 
-  if (fs::exists(configPath)) {
-    config = std::make_unique<Config>(configPath.string()); 
-  }
+std::string Command::toRepoRelative(const std::string& userPath) const {
+  return repository->toRepoRelative(userPath);
 }
 
 void Command::parseArgs(int argc, char* argv[]) {
-  // skip command name 
   int i = 1;
 
   while (i < argc) {
-    std::string arg = argv[i]; 
+    std::string arg = argv[i];
 
-    bool matched = false; 
+    bool matched = false;
     for (auto& option : options) {
       if (option->matches(arg)) {
-        try {
-          int consumed = option->parse(argc, argv, i); 
-          i += consumed; 
-          matched = true; 
-          break; 
-        } catch (const std::exception& e) {
-          std::cerr << "error: " << e.what() << std::endl; 
-          throw; 
-        }
+        i += option->parse(argc, argv, i);
+        matched = true;
+        break;
       }
     }
-    
+
     if (!matched) {
-      if (arg[0] == '-') {
-        std::cerr << "error: unknown option: " << arg << std::endl; 
-        throw std::runtime_error("Unknown option"); 
+      if (arg.size() > 1 && arg[0] == '-') {
+        throw std::runtime_error("unknown option: " + arg);
       }
       positionalArgs.push_back(arg);
       i++;
@@ -77,22 +66,25 @@ void Command::parseArgs(int argc, char* argv[]) {
 
 int Command::run(int argc, char* argv[]) {
   try {
-    parseArgs(argc, argv); 
-    return execute(); 
+    parseArgs(argc, argv);
+    if (requiresRepository()) {
+      openRepository();
+    }
+    return execute();
   } catch (const std::exception& e) {
-    std::cerr << "fatal: " << e.what() << std::endl; 
-    return 1; 
+    std::cerr << "fatal: " << e.what() << std::endl;
+    return kFatalExitCode;
   }
 }
 
 void Command::showHelp() {
-  std::cout << "Options:" << std::endl; 
+  std::cout << "Options:" << std::endl;
   for (const auto& opt : options) {
-    std::cout << "  "; 
+    std::cout << "  ";
     if (!opt->getShortFlag().empty()) {
       std::cout << opt->getShortFlag();
       if (!opt->getLongFlag().empty()) {
-        std::cout << ", "; 
+        std::cout << ", ";
       }
     }
     if (!opt->getLongFlag().empty()) {

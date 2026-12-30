@@ -1,131 +1,57 @@
-#include "../../include/commands/remote_command.h"
-#include "../../include/commands/command_option.h"
-#include "../../include/core/remote.h"
-#include <iostream>
-#include <fstream> 
-#include <algorithm>
+#include "commands/remote_command.h"
+#include "commands/command_option.h"
+#include "core/remote.h"
 #include <functional>
+#include <iostream>
+#include <map>
 
 RemoteCommand::RemoteCommand() {}
 
 void RemoteCommand::listRemotes() {
-  fs::path configPath = gitPath / "config"; 
-  if (!fs::exists(configPath)) {
-    return;
-  }
-
-  std::ifstream file(configPath);
-  std::string   line;
-
-  while (std::getline(file, line)) {
-    if (line.find("[remote \"") == 0) {
-      size_t start = line.find('"') + 1;
-      size_t end   = line.find('"', start);
-      std::string remoteName = line.substr(start, end - start); 
-
-      std::cout << remoteName << std::endl;
-    }
+  for (const auto& name : config->subsections("remote")) {
+    std::cout << name << std::endl;
   }
 }
 
-
-
 void RemoteCommand::addRemote(const std::string& name, const std::string& url) {
-  std::string section = "remote \"" + name + "\"";
-  std::string existingUrl = config->get(section, "url"); 
-
-  if (!existingUrl.empty()) {
-    std::cerr << "error: remote: " << name << " already exists." << std::endl;
+  if (config->get("remote." + name + ".url")) {
+    std::cerr << "error: remote " << name << " already exists." << std::endl;
     return;
   }
 
-  config->set(section, "url", url);
-  config->set(section, "fetch", "+refs/heads/*:refs/remotes/" + name + "/*"); 
-  config->save();
-
-  std::cout << "Remote '" << name << "' added." << std::endl;
+  config->set("remote." + name + ".url", url);
+  config->set("remote." + name + ".fetch", "+refs/heads/*:refs/remotes/" + name + "/*");
 }
 
 void RemoteCommand::removeRemote(const std::string& name) {
-  fs::path configPath = gitPath / "config"; 
-  if (!fs::exists(configPath)) {
-    std::cerr << "error: No such remote: " << name << std::endl;
-    return; 
+  if (!config->removeSection("remote." + name)) {
+    std::cerr << "error: No such remote: '" << name << "'" << std::endl;
   }
-
-  std::ifstream     inFile(configPath); 
-  std::stringstream buffer; 
-  std::string       line;
-  bool              inRemoteSection = false; 
-  bool              foundRemote = false; 
-  std::string       targetSection = "[remote \"" + name + "\"]";
-
-  while (std::getline(inFile, line)) {
-    if (line == targetSection) {
-      inRemoteSection = true; 
-      foundRemote     = true; 
-      continue; 
-    }
-
-    if (inRemoteSection && !line.empty() && line[0] == '[') {
-      inRemoteSection = false;
-    }
-
-    if (!inRemoteSection) {
-      buffer << line << "\n"; 
-    }
-  }
-
-  inFile.close(); 
-
-  if (!foundRemote) {
-    std::cerr << "error: No such remote: " << name << std::endl;
-    return; 
-  }
-
-  std::ofstream outFile(configPath);
-  outFile << buffer.str(); 
-  outFile.close(); 
-
-  std::cout << "Remote: '" << name << "' removed." << std::endl; 
-} 
+}
 
 void RemoteCommand::renameRemote(const std::string& oldName, const std::string& newName) {
-  std::string oldSection = "remote \"" + oldName + "\"";
-  std::string url = config->get(oldSection, "url"); 
-
-  if (url.empty()) {
-    std::cerr << "error: no such remote: " << oldName << std::endl;
-    return; 
+  if (!config->get("remote." + oldName + ".url")) {
+    std::cerr << "error: No such remote: '" << oldName << "'" << std::endl;
+    return;
   }
-
-  std::string newSection  = "remote \"" + newName + "\"";
-  std::string existingUrl = config->get(newSection, "url");
-
-  if (!existingUrl.empty()) {
+  if (config->get("remote." + newName + ".url")) {
     std::cerr << "error: remote " << newName << " already exists." << std::endl;
     return;
   }
 
-  std::string fetchSpec = config->get(oldSection, "fetch"); 
-
-  config->set(newSection, "url", url); 
-  if (!fetchSpec.empty()) {
-    std::string updatedFetch = "+refs/heads/*:refs/remotes/" + newName + "/*"; 
-    config->set(newSection, "fetch", updatedFetch); 
+  bool hadFetch = config->get("remote." + oldName + ".fetch").has_value();
+  config->renameSection("remote." + oldName, "remote." + newName);
+  if (hadFetch) {
+    config->unsetAll("remote." + newName + ".fetch");
+    config->set("remote." + newName + ".fetch", "+refs/heads/*:refs/remotes/" + newName + "/*");
   }
-  config->save(); 
-
-  removeRemote(oldName); 
-
-  std::cout << "Renamed remote '" << oldName << "' to '" << newName << "'" << std::endl;
 }
 
 void RemoteCommand::showRemote(const std::string& name) {
   try {
     Remote remote = Remote::fromConfig(*config, name); 
 
-    std::cout << "* remote" << name << std::endl; 
+    std::cout << "* remote " << name << std::endl; 
     std::cout << "  Fetch URL:" << remote.getUrl() << std::endl;
     std::cout << "  Push  URL:" << remote.getUrl() << std::endl;
 

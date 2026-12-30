@@ -1,4 +1,5 @@
 #include <filesystem>
+#include <fstream>
 #include <openssl/sha.h>
 
 #include "test_repo.h"
@@ -16,7 +17,10 @@ protected:
     void SetUp() override {
         savedCwd = fs::current_path().string();
         repo     = std::make_unique<TestRepo>();
-        fs::create_directories(fs::path(repo->getPath()) / ".git" / "objects");
+        fs::path dotGit = fs::path(repo->getPath()) / ".git";
+        fs::create_directories(dotGit / "objects");
+        fs::create_directories(dotGit / "refs" / "heads");
+        std::ofstream(dotGit / "HEAD") << "ref: refs/heads/master\n";
         fs::current_path(repo->getPath());
     }
 
@@ -24,21 +28,10 @@ protected:
         fs::current_path(savedCwd);
     }
 
-    /**
-     * A getter for the .git/objects path where objects for a given index are stored.
-     * @param repo
-     * @return the object path for the generated test repository
-     */
     static fs::path getObjPath(const std::unique_ptr<TestRepo>::element_type& repo) {
         return fs::path(repo.getPath()) / ".git" / "objects";
     }
 
-    /**
-     * runs the add command, adding a file to the index
-     *
-     * @param args a list of arguments passed to the add command
-     * @return executes the add command
-     */
     static int runAdd(std::vector<std::string> args) {
         args.insert(args.begin(), "add");
 
@@ -49,20 +42,10 @@ protected:
         return cmd.run(static_cast<int>(argv.size()), argv.data());
     }
 
-    /**
-     * creates an Index for the repository and loads it into memory
-     * @return Index for repository
-     */
     Index loadIndex() const {
         return Index(fs::path(repo->getPath()) / ".git");
     }
 
-    /**
-     * Checks if a given oid is found within the index.
-     *
-     * @param oid the object identifier
-     * @return whether the object exists in the index
-     */
     bool objectExists(const std::string& oid) const {
         const fs::path objPath     = ".git/objects";
         const fs::path oidPath     = fs::path(oid.substr(0,2)) / oid.substr(2);
@@ -71,12 +54,6 @@ protected:
         return fs::exists(fullObjPath);
     }
 
-    /**
-     * calculates the amount of IndexEntry 's there are
-     * in a given repositories index.
-     *
-     * @return the amount of objects within the index
-     */
     int countObjects() const {
         int count = 0;
         const fs::path objDir = getObjPath(*repo);
@@ -86,12 +63,6 @@ protected:
         return count;
     }
 
-    /**
-     * Compute the expected oid of a file.
-     *
-     * @param content the content of the file
-     * @return a blob of the data that was once the file.
-     */
     static std::string computeExpectedOid(const std::string& content) {
         std::string fullOid = "blob " + std::to_string(content.size()) + '\0' + content;
         unsigned char hash[SHA_DIGEST_LENGTH];
@@ -103,21 +74,12 @@ protected:
         return ss.str();
     }
 
-    /**
-     * Turn a regular file of type 100644 to an executable file of 100755
-     * @param path the path to the file
-     */
     void makeExecutable(const std::string& path) const {
         fs::path full = fs::path(repo->getPath()) / path;
         fs::permissions(full, fs::perms::owner_exec, fs::perm_options::add);
     }
 };
 
-
-/**
- * Add one single file to the index with one invocation of the add command
- * Example command: "gitty add who.txt"
- */
 TEST_F(AddCommandTest, AddSingleFile) {
     repo->writeFile("who.txt", "who");
     ASSERT_EQ(runAdd({"who.txt"}), 0);
@@ -130,10 +92,6 @@ TEST_F(AddCommandTest, AddSingleFile) {
     EXPECT_TRUE(objectExists(entry.oid));
 }
 
-
-/**
- * Ensure it adds a file to the index, with the correct corresponding oid
- */
 TEST_F(AddCommandTest, AddSingleFileWithCorrectOid) {
     std::string content = "hello wordl";
     repo->writeFile("wordl.txt", content);
@@ -150,10 +108,6 @@ TEST_F(AddCommandTest, AddSingleFileWithCorrectOid) {
     EXPECT_TRUE(objectExists(entry.oid));
 }
 
-/**
- * Add multiple files to index with one invocation of the add command
- * Example command: "gitty add who.txt what.txt why.txt, when.php"
- */
 TEST_F(AddCommandTest, AddMultipleFilesOneCommand) {
     repo->writeFile("who.txt", "who");
     repo->writeFile("what.txt", "what");
@@ -169,16 +123,8 @@ TEST_F(AddCommandTest, AddMultipleFilesOneCommand) {
     EXPECT_TRUE(index.isStaged("when.php"));
 }
 
-/**
- * Add multiple files to index with multiple invocation's of the add command
- * Example command:
- *                  gitty add who.txt
- *                  gitty add what.txt
- *                  gitty add why.txt
- *                  gitty add when.php
- */
 TEST_F(AddCommandTest, AddMultipleFilesWithMultipleCommandInvocations) {
-    // why would i ever write a function for this can i be fucked hell no
+
     repo->writeFile("who.txt", "who");
     repo->writeFile("what.txt", "what");
     repo->writeFile("why.txt", "why");
@@ -197,11 +143,6 @@ TEST_F(AddCommandTest, AddMultipleFilesWithMultipleCommandInvocations) {
     EXPECT_TRUE(index.isStaged("when.php"));
 }
 
-/**
- * Add all files that are currently unstaged to the index
- * Example command:
- *                  gitty add .
- */
 TEST_F(AddCommandTest, AddDotSuccesfullyExpandsToAllUnstagedFiles) {
     repo->writeFile("what.txt", "what");
     repo->writeFile("who.txt", "who");
@@ -216,9 +157,6 @@ TEST_F(AddCommandTest, AddDotSuccesfullyExpandsToAllUnstagedFiles) {
     EXPECT_TRUE(index.isStaged("when.php"));
 }
 
-/**
- * When invoking gitty add . ; it does not include the .git directory
- */
 TEST_F(AddCommandTest, AddDotExcludesGitDirectory) {
     repo->writeFile("what.txt", "what");
     runAdd({"."});
@@ -230,29 +168,17 @@ TEST_F(AddCommandTest, AddDotExcludesGitDirectory) {
     }
 }
 
-/**
- * When working in a empty workspace invoking gitty add .
- * ensure nothing is added to the index
- */
 TEST_F(AddCommandTest, AddDotDoesNotAddAnythingForEmptyDirectory) {
     ASSERT_EQ(runAdd({"."}), 0);
     auto index = loadIndex();
     EXPECT_EQ(index.getEntries().size(), 0);
 }
 
-/**
- * When the command is invoked it returns a value of zero
- */
 TEST_F(AddCommandTest, ReturnValueOfSuccessfulAddCommandIsZero) {
     repo->writeFile("when.txt", "when");
     EXPECT_EQ(runAdd({"when.txt"}), 0);
 }
 
-/**
- * Ensure that a file that is in a subdirectory is added to the index
- * Example command:
- *                  gitty add dog/walk.groovy
- */
 TEST_F(AddCommandTest, AddFileThatIsInSubdirectory) {
     repo->writeFile("dog/walk.groovy", "boolean walkies ?= true");
     runAdd({"dog/walk.groovy"});
@@ -263,11 +189,6 @@ TEST_F(AddCommandTest, AddFileThatIsInSubdirectory) {
     EXPECT_TRUE(objectExists(index.getEntries().at("dog/walk.groovy").oid));
 }
 
-/**
- * Enure that a file which is deeply nested is added to the index
- * Example command:
- *                  gitty add i/go/outside/all/the/time.xml
- */
 TEST_F(AddCommandTest, AddDeeplyNestedFile) {
     repo->writeFile("i/go/outside/all/the/time.xml", "i love trees");
     runAdd({"i/go/outside/all/the/time.xml"});
@@ -276,9 +197,6 @@ TEST_F(AddCommandTest, AddDeeplyNestedFile) {
     ASSERT_TRUE(index.isStaged("i/go/outside/all/the/time.xml"));
 }
 
-/**
- * Ensure that gitty add . skips files prefixed with .
- */
 TEST_F(AddCommandTest, AddDotSkipsFilesThatAreDotFiles) {
     repo->writeFile(".hidden", "mypassword123");
     repo->writeFile("not_hidden.txt", "notmypassword123");
@@ -289,9 +207,6 @@ TEST_F(AddCommandTest, AddDotSkipsFilesThatAreDotFiles) {
     EXPECT_TRUE(index.isStaged("not_hidden.txt"));
 }
 
-/**
- * Add a non-executable file to the index.
- */
 TEST_F(AddCommandTest, NonExecutableFileMode) {
     repo->writeFile("normal.txt", "data");
     runAdd({"normal.txt"});
@@ -300,9 +215,6 @@ TEST_F(AddCommandTest, NonExecutableFileMode) {
     EXPECT_EQ(index.getEntries().at("normal.txt").mode, 0100644);
 }
 
-/**
- * Check if executable files are okay to be added to the index
- */
 TEST_F(AddCommandTest, ExecutableFileMode) {
     repo->writeFile("script.sh", "#!/bin/bash");
     makeExecutable("script.sh");
@@ -312,9 +224,6 @@ TEST_F(AddCommandTest, ExecutableFileMode) {
     EXPECT_EQ(index.getEntries().at("script.sh").mode, 0100755);
 }
 
-/**
- * Mixed permissions are okay to be added to the index
- */
 TEST_F(AddCommandTest, MixedPermissionOkay) {
     repo->writeFile("normal.txt", "data");
     repo->writeFile("script.sh", "#!/bin/bash");
@@ -326,9 +235,6 @@ TEST_F(AddCommandTest, MixedPermissionOkay) {
     EXPECT_EQ(index.getEntries().at("script.sh").mode, 0100755);
 }
 
-/**
- * Ensure that the add command doesn't write the same file twice to the index.
- */
 TEST_F(AddCommandTest, AddCommandSkipsStagedFiles) {
     repo->writeFile("file.txt", "file");
     runAdd({"file.txt"});
@@ -345,9 +251,6 @@ TEST_F(AddCommandTest, AddCommandSkipsStagedFiles) {
     EXPECT_EQ(countObjects(), objectsBefore);
 }
 
-/**
- * When you modify a file the index should not update until you readd it to the index
- */
 TEST_F(AddCommandTest, ModifiedFileDoesUpdateInTheIndex) {
     repo->writeFile("file.txt", "inside");
     runAdd({"file.txt"});
@@ -455,10 +358,6 @@ TEST_F(AddCommandTest, AddNonExistentFile) {
     EXPECT_EQ(countObjects(), 0);
 }
 
-/**
- * Staging a file then deleting it from disk and running add <path> should
- * remove the entry from the index (stage the deletion).
- */
 TEST_F(AddCommandTest, AddDeletedTrackedFileStagesDeletion) {
     repo->writeFile("gone.txt", "content");
     runAdd({"gone.txt"});
@@ -470,9 +369,6 @@ TEST_F(AddCommandTest, AddDeletedTrackedFileStagesDeletion) {
     EXPECT_FALSE(loadIndex().isStaged("gone.txt"));
 }
 
-/**
- * add . should stage the deletion of a tracked file that was removed from disk.
- */
 TEST_F(AddCommandTest, AddDotStagesDeletionOfRemovedTrackedFile) {
     repo->writeFile("will_be_deleted.txt", "bye");
     repo->writeFile("stays.txt", "hello");
@@ -486,10 +382,6 @@ TEST_F(AddCommandTest, AddDotStagesDeletionOfRemovedTrackedFile) {
     EXPECT_TRUE(index.isStaged("stays.txt"));
 }
 
-/**
- * add <path> on a file that never existed and is not tracked should still
- * return non-zero (not silently succeed).
- */
 TEST_F(AddCommandTest, AddNeverExistedUntrackedFileReturnsNonZero) {
     EXPECT_NE(runAdd({"never_existed.txt"}), 0);
 }

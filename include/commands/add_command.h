@@ -2,16 +2,22 @@
 #define ADD_COMMAND_H
 
 #include "commands/command.h"
+#include "core/index.h"
+#include <string>
+#include <vector>
 
-// hmm so what do i want to do?
-// add realistically has to do a few things 
-// add things to the index based off user arguments, so we should probably check for the . argument first to see if they want to add something to the index
-// we also have to identify if a given path to a thing is valid then add it? we also should check if said path is already in the index hmmm
+class AddCommand : public Command {
+  private:
+    struct Selection {
+      std::vector<std::string> toStage;
+      std::vector<std::string> toRemove;
+    };
 
-class AddCommand : public Command { 
- public: 
-  AddCommand(); 
-  int execute() override; 
+    Selection select(const std::string& pathspec, const std::vector<std::string>& workspaceFiles, const Index& index) const;
+
+  public:
+    AddCommand();
+    int execute() override;
 };
-  
-#endif 
+
+#endif

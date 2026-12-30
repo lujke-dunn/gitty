@@ -3,12 +3,10 @@ project(a_git_clone)
 
 set(CMAKE_CXX_STANDARD 20)
 
-# Find dependencies
 find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(CURL REQUIRED)
 
-# Core library
 add_library(gitty_core STATIC
         src/commands/command_factory.cpp
         src/commands/init_command.cpp
@@ -35,6 +33,12 @@ add_library(gitty_core STATIC
         src/core/pack_file.cpp
         src/core/git_protocol.cpp
         src/core/refs.cpp
+        src/core/lock_file.cpp
+        src/core/loose_object_store.cpp
+        src/core/object_parser.cpp
+        src/core/repository.cpp
+        src/core/revision.cpp
+        src/core/tree_reader.cpp
         src/commands/checkout_command.cpp
         src/commands/log_command.cpp
         src/commands/status_command.cpp
@@ -48,14 +52,11 @@ target_link_libraries(gitty_core
         CURL::libcurl
 )
 
-# CLI executable
 add_executable(gitty src/main.cpp)
 target_link_libraries(gitty gitty_core)
 
-# Testing
 enable_testing()
 
-# Fetch Google Test
 include(FetchContent)
 FetchContent_Declare(
         googletest
@@ -65,7 +66,6 @@ FetchContent_Declare(
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
-# Test executable
 add_executable(gitty_tests
         tests/helpers/test_repo.cpp
         tests/integration/init_test.cpp
@@ -82,6 +82,5 @@ target_link_libraries(gitty_tests
 )
 target_include_directories(gitty_tests PRIVATE include tests/helpers)
 
-# Register tests with CTest
 include(GoogleTest)
 gtest_discover_tests(gitty_tests)

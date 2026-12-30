@@ -1,56 +1,35 @@
-#include "../../include/core/tree.h"
+#include "core/tree.h"
+#include "core/object_util.h"
 #include <algorithm>
-#include <sstream> 
+#include <sstream>
+#include <vector>
 
-Tree::~Tree() {
-  for (auto& pair : childTrees) {
-    delete pair.second; 
-  }
+namespace {
+  constexpr int kTreeMode = 040000;
 }
 
 std::string Tree::getType() const {
-  return "tree"; 
+  return "tree";
 }
 
 std::string Tree::getContent() const {
-  std::vector<Entry> allEntries; 
-  
-  // add blobs
-  for (const auto& pair : blobEntries) {
-    allEntries.push_back(pair.second); 
+  std::vector<Entry> allEntries;
+  for (const auto& [name, entry] : blobEntries) {
+    allEntries.push_back(entry);
   }
-
-  // add tree entries 
-  for (const auto& pair : childTrees) {
-    const std::string& name = pair.first; 
-    Tree* childTree = pair.second;
-    
-    // create an entry representing this subdirectory
-    // mode 04000 = directory, oid points to child tree 
-    Entry treeEntry(name, childTree->getOid(), 040000);
-    allEntries.push_back(treeEntry); 
+  for (const auto& [name, child] : childTrees) {
+    allEntries.emplace_back(name, child->getOid(), kTreeMode);
   }
+  std::sort(allEntries.begin(), allEntries.end());
 
-  // sort all entries
-  std::sort(allEntries.begin(), allEntries.end()); 
-
-  std::string content; 
-
+  std::string content;
   for (const auto& entry : allEntries) {
-    content += entry.modeString(); 
-    content += " "; 
-
-    content += entry.getName(); 
-    content += '\0'; 
-
-    std::string oid = entry.getOid(); 
-    for (size_t i = 0; i < oid.length(); i += 2) {
-      std::string byteString = oid.substr(i, 2); 
-      char byte = static_cast<char>(std::stoi(byteString, nullptr, 16));
-      content += byte; 
-    }
+    content += entry.modeString();
+    content += ' ';
+    content += entry.getName();
+    content += '\0';
+    content += ObjectUtils::fromHex(entry.getOid());
   }
-
   return content;
 }
 
@@ -58,43 +37,33 @@ void Tree::addBlob(const Entry& entry) {
   blobEntries.insert({entry.getName(), entry});
 }
 
-
-void Tree::addChildTree(const std::string& name, Tree* tree) {
-  childTrees[name] = tree; 
+void Tree::addChildTree(const std::string& name, std::unique_ptr<Tree> tree) {
+  childTrees[name] = std::move(tree);
 }
 
-Tree* Tree::getOrCreateChildTree(const std::string& name) {
-  auto it = childTrees.find(name); 
-  if (it != childTrees.end()) {
-    return it->second; 
+Tree& Tree::getOrCreateChildTree(const std::string& name) {
+  auto& child = childTrees[name];
+  if (!child) {
+    child = std::make_unique<Tree>();
   }
-
-  Tree* child = new Tree(); 
-  childTrees[name] = child; 
-  return child; 
+  return *child;
 }
 
-void Tree::traverse(std::function<void(Tree*)> callback) {
-  for (auto& pair : childTrees) {
-    pair.second->traverse(callback);
+void Tree::traverse(const std::function<void(Tree&)>& callback) {
+  for (auto& [name, child] : childTrees) {
+    child->traverse(callback);
   }
-
-  callback(this); 
+  callback(*this);
 }
-
 
 std::string Tree::toString() const {
-  std::ostringstream oss; 
-
+  std::ostringstream oss;
   oss << "Tree (oid:" << getOid() << ")\n";
-
-  for (const auto& pair : blobEntries) {
-    oss << " " << pair.second.toString() << "\n"; 
+  for (const auto& [name, entry] : blobEntries) {
+    oss << " " << entry.toString() << "\n";
   }
-
-  for (const auto& pair : childTrees) {
-    oss << "  040000 tree " << pair.second->getOid() << "\t" << pair.first << "/\n"; 
+  for (const auto& [name, child] : childTrees) {
+    oss << "  040000 tree " << child->getOid() << "\t" << name << "/\n";
   }
-
-  return oss.str(); 
+  return oss.str();
 }

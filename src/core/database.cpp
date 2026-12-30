@@ -1,49 +1,69 @@
-#include "../../include/core/database.h"
-#include <fstream>
-#include <vector> 
-#include <sstream> 
-#include <iomanip> 
-#include <openssl/sha.h> 
-#include <zlib.h> 
+#include "core/database.h"
+#include "core/object_util.h"
+#include <algorithm>
+#include <cctype>
 
-Database::Database(const fs::path& path) : pathname(path) {}
+ObjectNotFoundError::ObjectNotFoundError(const std::string& oid)
+  : std::runtime_error("object " + oid + " not found") {}
 
-std::string Database::hashContent(const std::string& content) const {
-  unsigned char hash[SHA_DIGEST_LENGTH]; 
-  SHA1(reinterpret_cast<const unsigned char*>(content.c_str()), content.length(), hash); 
+Database::Database(const fs::path& objectsPath) : objectsPath(objectsPath), looseObjects(objectsPath) {}
 
-  std::stringstream ss; 
-  for (int i = 0; i < SHA_DIGEST_LENGTH; i++) {
-    ss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(hash[i]); 
+void Database::addFallbackSource(std::unique_ptr<ObjectSource> source) {
+  fallbackSources.push_back(std::move(source));
+}
+
+std::string Database::store(GitObject& object) {
+  std::string oid = writeObject(object.getType(), object.getContent());
+  object.setOid(oid);
+  return oid;
+}
+
+std::string Database::writeObject(const std::string& type, const std::string& content) {
+  std::string framed = ObjectUtils::frameObject(type, content);
+  std::string oid = ObjectUtils::sha1Hex(framed);
+  if (!exists(oid)) {
+    looseObjects.write(oid, framed);
   }
-
-  return ss.str(); 
+  return oid;
 }
 
-
-void Database::writeObject(const std::string& oid, const std::string& content) {
-  // Gits object paths typically look something along the lines of 
-  // .git/objects/ab/cdef123... 
-  fs::path object_path = pathname / oid.substr(0, 2) / oid.substr(2); 
-  fs::create_directories(object_path.parent_path());
-  // the real Git uses zlib compression to compress content 
-  uLongf compressed_size = compressBound(content.length()); 
-  std::vector<unsigned char> compressed(compressed_size); 
-
-  compress(compressed.data(), &compressed_size, reinterpret_cast<const unsigned char*>(content.c_str()), content.length()); 
-
-  std::ofstream file(object_path, std::ios::binary);
-  file.write(reinterpret_cast<const char*>(compressed.data()), compressed_size); 
-
-
+bool Database::exists(const std::string& oid) const {
+  if (looseObjects.contains(oid)) {
+    return true;
+  }
+  return std::any_of(fallbackSources.begin(), fallbackSources.end(),
+                     [&](const auto& source) { return source->contains(oid); });
 }
 
-void Database::store(GitObject& object) {
-  // Formats: object <size>\0<content>
-  std::string content = object.getType() + " " + std::to_string(object.getContent().length()) + '\0' + object.getContent();
+RawObject Database::read(const std::string& oid) const {
+  if (auto object = looseObjects.read(oid)) {
+    return *object;
+  }
+  for (const auto& source : fallbackSources) {
+    if (auto object = source->read(oid)) {
+      return *object;
+    }
+  }
+  throw ObjectNotFoundError(oid);
+}
 
-  std::string oid = hashContent(content); 
-  object.setOid(oid); 
+RawObject Database::readTyped(const std::string& oid, const std::string& expectedType) const {
+  RawObject object = read(oid);
+  if (object.type != expectedType) {
+    throw std::runtime_error("object " + oid + " is a " + object.type + ", not a " + expectedType);
+  }
+  return object;
+}
 
-  writeObject(oid, content); 
+std::set<std::string> Database::findOidsWithPrefix(const std::string& hexPrefix) const {
+  std::string lowered = hexPrefix;
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+  std::set<std::string> matches;
+  looseObjects.collectOidsWithPrefix(lowered, matches);
+  for (const auto& source : fallbackSources) {
+    source->collectOidsWithPrefix(lowered, matches);
+  }
+  return matches;
 }
