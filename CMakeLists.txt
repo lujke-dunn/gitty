@@ -39,6 +39,11 @@ add_library(gitty_core STATIC
         src/core/repository.cpp
         src/core/revision.cpp
         src/core/tree_reader.cpp
+        src/core/date.cpp
+        src/core/output.cpp
+        src/core/rev_walk.cpp
+        src/core/graph.cpp
+        src/core/pretty.cpp
         src/commands/checkout_command.cpp
         src/commands/log_command.cpp
         src/commands/status_command.cpp

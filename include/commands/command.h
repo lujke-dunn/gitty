@@ -36,7 +36,7 @@ class Command {
     Command() = default;
     virtual ~Command() = default;
 
-    void parseArgs(int argc, char* argv[]);
+    virtual void parseArgs(int argc, char* argv[]);
     virtual int execute() = 0;
     int run(int argc, char* argv[]);
     void showHelp();
