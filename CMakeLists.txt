@@ -43,6 +43,7 @@ add_library(gitty_core STATIC
         src/commands/log_command.cpp
         src/commands/status_command.cpp
         src/commands/diff_command.cpp
+        src/core/diff.cpp
 )
 target_include_directories(gitty_core PUBLIC include)
 target_link_libraries(gitty_core
@@ -82,6 +83,7 @@ add_executable(gitty_tests
         tests/unit/config_test.cpp
         tests/unit/refs_test.cpp
         tests/unit/revision_test.cpp
+        tests/unit/diff_test.cpp
 )
 target_link_libraries(gitty_tests
         gitty_core
