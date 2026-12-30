@@ -2,17 +2,23 @@
 #define INIT_COMMAND_H
 
 #include "command.h"
+#include <optional>
 #include <string>
 
 class InitCommand : public Command {
   private:
-    std::string path;
+    std::optional<std::string> defaultDirectory;
+    bool quiet = false;
+    bool bare = false;
+    std::string initialBranch;
 
-  protected:
-    bool requiresRepository() const override { return false; }
+    std::string resolveInitialBranch(const fs::path& gitDir, bool& fromDefault) const;
 
   public:
+    InitCommand();
     explicit InitCommand(const std::string& path);
+
+    bool requiresRepository() const override { return false; }
     int execute() override;
 };
 

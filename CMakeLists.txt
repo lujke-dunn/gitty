@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.14)
-project(a_git_clone)
+project(a_git_clone VERSION 0.1.0)
 
 set(CMAKE_CXX_STANDARD 20)
 
@@ -16,6 +16,8 @@ add_library(gitty_core STATIC
         src/commands/push_command.cpp
         src/commands/branch_command.cpp
         src/commands/command_option.cpp
+        src/commands/cli.cpp
+        src/commands/config_command.cpp
         src/core/command.cpp
         src/core/workspace.cpp
         src/core/blob.cpp
@@ -45,6 +47,7 @@ add_library(gitty_core STATIC
         src/commands/diff_command.cpp
 )
 target_include_directories(gitty_core PUBLIC include)
+target_compile_definitions(gitty_core PRIVATE GITTY_VERSION="${PROJECT_VERSION}")
 target_link_libraries(gitty_core
         OpenSSL::SSL
         OpenSSL::Crypto
@@ -82,6 +85,12 @@ add_executable(gitty_tests
         tests/unit/config_test.cpp
         tests/unit/refs_test.cpp
         tests/unit/revision_test.cpp
+        tests/unit/remote_test.cpp
+        tests/helpers/cli_helper.cpp
+        tests/integration/cli_test.cpp
+        tests/integration/config_command_test.cpp
+        tests/integration/init_cli_test.cpp
+        tests/integration/remote_command_test.cpp
 )
 target_link_libraries(gitty_tests
         gitty_core

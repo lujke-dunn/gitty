@@ -7,6 +7,75 @@
 #include <sstream>
 
 namespace {
+  constexpr const char* kParametersVariable = "GIT_CONFIG_PARAMETERS";
+
+  std::string singleQuote(const std::string& text) {
+    std::string quoted = "'";
+    for (char c : text) {
+      if (c == '\'') {
+        quoted += "'\\''";
+      } else {
+        quoted += c;
+      }
+    }
+    return quoted + "'";
+  }
+
+  [[noreturn]] void bogusParameters() {
+    throw ConfigError(std::string("bogus format in ") + kParametersVariable);
+  }
+
+  std::string readQuoted(const std::string& raw, size_t& pos) {
+    if (pos >= raw.size() || raw[pos] != '\'') {
+      bogusParameters();
+    }
+    ++pos;
+    std::string text;
+    while (true) {
+      if (pos >= raw.size()) {
+        bogusParameters();
+      }
+      char c = raw[pos++];
+      if (c != '\'') {
+        text += c;
+        continue;
+      }
+      bool escaped = pos + 2 < raw.size() && raw[pos] == '\\' && (raw[pos + 1] == '\'' || raw[pos + 1] == '!')
+          && raw[pos + 2] == '\'';
+      if (!escaped) {
+        return text;
+      }
+      text += raw[pos + 1];
+      pos += 3;
+    }
+  }
+
+  std::vector<std::pair<std::string, std::optional<std::string>>> parseParameters(const std::string& raw) {
+    std::vector<std::pair<std::string, std::optional<std::string>>> parameters;
+    size_t pos = 0;
+    while (true) {
+      while (pos < raw.size() && std::isspace(static_cast<unsigned char>(raw[pos]))) {
+        ++pos;
+      }
+      if (pos >= raw.size()) {
+        return parameters;
+      }
+      std::string first = readQuoted(raw, pos);
+      if (pos < raw.size() && raw[pos] == '=') {
+        ++pos;
+        bool emptyValue = pos >= raw.size() || std::isspace(static_cast<unsigned char>(raw[pos]));
+        parameters.emplace_back(first, emptyValue ? std::string() : readQuoted(raw, pos));
+        continue;
+      }
+      size_t equals = first.find('=');
+      if (equals == std::string::npos) {
+        parameters.emplace_back(first, std::nullopt);
+      } else {
+        parameters.emplace_back(first.substr(0, equals), first.substr(equals + 1));
+      }
+    }
+  }
+
   std::string lowercase(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -210,7 +279,7 @@ ConfigKey ConfigKey::parse(const std::string& name) {
     throw ConfigError("invalid key: " + name);
   }
   std::string subsection = firstDot == lastDot ? "" : name.substr(firstDot + 1, lastDot - firstDot - 1);
-  return ConfigKey{lowercase(section), subsection, lowercase(key)};
+  return ConfigKey{lowercase(section), subsection, lowercase(key), section, key};
 }
 
 ConfigKey ConfigKey::parseSection(const std::string& name) {
@@ -220,18 +289,53 @@ ConfigKey ConfigKey::parseSection(const std::string& name) {
     throw ConfigError("invalid section name: " + name);
   }
   std::string subsection = dot == std::string::npos ? "" : name.substr(dot + 1);
-  return ConfigKey{lowercase(section), subsection, ""};
+  return ConfigKey{lowercase(section), subsection, "", section, ""};
 }
 
 Config::Config(const fs::path& localPath, const std::vector<fs::path>& lowerPriorityPaths) {
   for (const auto& path : lowerPriorityPaths) {
     layers.push_back(loadLayer(path));
   }
+  localIndex = layers.size();
   layers.push_back(loadLayer(localPath));
 }
 
 Config Config::forRepository(const fs::path& gitDir) {
-  return Config(gitDir / "config", globalConfigPaths());
+  Config config(gitDir / "config", globalConfigPaths());
+  config.withCommandLineOverrides();
+  return config;
+}
+
+void Config::addCommandLineOverride(const std::string& assignment) {
+  size_t equals = assignment.find('=');
+  std::string name = assignment.substr(0, equals);
+  ConfigKey::parse(name);
+
+  std::string parameter = singleQuote(name);
+  if (equals != std::string::npos) {
+    parameter += "=" + singleQuote(assignment.substr(equals + 1));
+  }
+  const char* existing = std::getenv(kParametersVariable);
+  bool hasExisting = existing != nullptr && *existing != '\0';
+  std::string combined = hasExisting ? std::string(existing) + " " + parameter : parameter;
+  setenv(kParametersVariable, combined.c_str(), 1);
+}
+
+Config& Config::withCommandLineOverrides() {
+  const char* raw = std::getenv(kParametersVariable);
+  if (raw == nullptr || *raw == '\0') {
+    return *this;
+  }
+  Layer layer;
+  layer.commandLine = true;
+  for (const auto& [name, value] : parseParameters(raw)) {
+    ConfigKey key = ConfigKey::parse(name);
+    layer.headers.push_back(SectionHeader{key.section, key.subsection, layer.headers.size()});
+    layer.entries.push_back(Entry{key.section, key.subsection, key.key, value.value_or(""), value.has_value(),
+                                  layer.headers.size() - 1, 0, 0});
+  }
+  layers.push_back(std::move(layer));
+  return *this;
 }
 
 std::vector<fs::path> Config::globalConfigPaths() {
@@ -303,11 +407,11 @@ void Config::parseLayer(Layer& layer) {
 }
 
 Config::Layer& Config::local() {
-  return layers.back();
+  return layers[localIndex];
 }
 
 const Config::Layer& Config::local() const {
-  return layers.back();
+  return layers[localIndex];
 }
 
 const fs::path& Config::getLocalPath() const {
@@ -391,7 +495,7 @@ std::vector<const Config::Entry*> Config::localMatches(const ConfigKey& key) con
 
 void Config::insertEntry(const ConfigKey& key, const std::string& value) {
   Layer& layer = local();
-  std::string line = formatEntry(key.key, value);
+  std::string line = formatEntry(key.displayKey, value);
 
   std::optional<size_t> headerIndex;
   for (size_t i = 0; i < layer.headers.size(); ++i) {
@@ -401,7 +505,7 @@ void Config::insertEntry(const ConfigKey& key, const std::string& value) {
   }
 
   if (!headerIndex) {
-    layer.lines.push_back(formatHeader(key.section, key.subsection));
+    layer.lines.push_back(formatHeader(key.displaySection, key.subsection));
     layer.lines.push_back(line);
     return;
   }
@@ -448,7 +552,7 @@ void Config::set(const std::string& name, const std::string& value) {
     auto& lines = local().lines;
     lines.erase(lines.begin() + static_cast<long>(existing.firstLine) + 1,
                 lines.begin() + static_cast<long>(existing.lastLine) + 1);
-    lines[existing.firstLine] = formatEntry(key.key, value);
+    lines[existing.firstLine] = formatEntry(key.displayKey, value);
   }
   persistLocal();
 }
@@ -467,23 +571,97 @@ bool Config::unset(const std::string& name) {
   if (matches.empty()) {
     return false;
   }
-  eraseLines({{matches.front()->firstLine, matches.front()->lastLine}});
-  persistLocal();
-  return true;
+  return unsetMatching(name, [](const std::string&) { return true; }) > 0;
 }
 
 size_t Config::unsetAll(const std::string& name) {
-  auto matches = localMatches(ConfigKey::parse(name));
-  if (matches.empty()) {
+  return unsetMatching(name, [](const std::string&) { return true; });
+}
+
+size_t Config::unsetMatching(const std::string& name, const std::function<bool(const std::string&)>& matches) {
+  ConfigKey key = ConfigKey::parse(name);
+  std::vector<std::pair<size_t, size_t>> ranges;
+  for (const Entry* entry : localMatches(key)) {
+    if (matches(entry->value)) {
+      ranges.emplace_back(entry->firstLine, entry->lastLine);
+    }
+  }
+  if (ranges.empty()) {
     return 0;
   }
-  std::vector<std::pair<size_t, size_t>> ranges;
-  for (const Entry* entry : matches) {
-    ranges.emplace_back(entry->firstLine, entry->lastLine);
-  }
   eraseLines(ranges);
+  parseLayer(local());
+  pruneEmptySection(key);
   persistLocal();
-  return matches.size();
+  return ranges.size();
+}
+
+size_t Config::replaceMatching(const std::string& name, const std::string& value,
+                               const std::function<bool(const std::string&)>& matches) {
+  ConfigKey key = ConfigKey::parse(name);
+  std::vector<const Entry*> targets;
+  for (const Entry* entry : localMatches(key)) {
+    if (matches(entry->value)) {
+      targets.push_back(entry);
+    }
+  }
+  if (targets.empty()) {
+    return 0;
+  }
+  auto& lines = local().lines;
+  for (auto it = targets.rbegin(); it != targets.rend(); ++it) {
+    const Entry& entry = **it;
+    lines.erase(lines.begin() + static_cast<long>(entry.firstLine) + 1,
+                lines.begin() + static_cast<long>(entry.lastLine) + 1);
+    lines[entry.firstLine] = formatEntry(key.displayKey, value);
+  }
+  size_t replaced = targets.size();
+  persistLocal();
+  return replaced;
+}
+
+void Config::pruneEmptySection(const ConfigKey& key) {
+  Layer& layer = local();
+  std::vector<std::pair<size_t, size_t>> ranges;
+  for (size_t i = 0; i < layer.headers.size(); ++i) {
+    const SectionHeader& header = layer.headers[i];
+    if (header.section != key.section || header.subsection != key.subsection) {
+      continue;
+    }
+    size_t blockEnd = i + 1 < layer.headers.size() ? layer.headers[i + 1].line - 1 : layer.lines.size() - 1;
+    bool onlyBlank = true;
+    for (size_t line = header.line + 1; line <= blockEnd && line < layer.lines.size(); ++line) {
+      if (layer.lines[line].find_first_not_of(" \t\r") != std::string::npos) {
+        onlyBlank = false;
+        break;
+      }
+    }
+    std::string headerLine = layer.lines[header.line];
+    size_t close = headerLine.find(']');
+    bool headerHasTrailingContent = close == std::string::npos
+        || headerLine.find_first_not_of(" \t\r", close + 1) != std::string::npos;
+    if (onlyBlank && !headerHasTrailingContent) {
+      ranges.emplace_back(header.line, blockEnd);
+    }
+  }
+  if (!ranges.empty()) {
+    eraseLines(ranges);
+  }
+}
+
+std::vector<ConfigEntryInfo> Config::list() const {
+  std::vector<ConfigEntryInfo> result;
+  for (const auto& layer : layers) {
+    for (const auto& entry : layer.entries) {
+      std::string name = entry.section;
+      if (!entry.subsection.empty()) {
+        name += "." + entry.subsection;
+      }
+      name += "." + entry.key;
+      result.push_back(ConfigEntryInfo{name, entry.value, entry.hasValue, layer.path, layer.commandLine});
+    }
+  }
+  return result;
 }
 
 bool Config::removeSection(const std::string& sectionName) {
@@ -513,7 +691,7 @@ bool Config::renameSection(const std::string& oldName, const std::string& newNam
   bool renamed = false;
   for (const auto& header : layer.headers) {
     if (header.section == from.section && header.subsection == from.subsection) {
-      layer.lines[header.line] = formatHeader(to.section, to.subsection);
+      layer.lines[header.line] = formatHeader(to.displaySection, to.subsection);
       renamed = true;
     }
   }
