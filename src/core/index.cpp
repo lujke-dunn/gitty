@@ -134,7 +134,7 @@ void Index::write() {
 void Index::captureStat(IndexEntry& entry) const {
   fs::path filePath = indexPath.parent_path().parent_path() / entry.path;
   struct stat st;
-  if (stat(filePath.c_str(), &st) != 0) {
+  if (lstat(filePath.c_str(), &st) != 0) {
     return;
   }
   entry.ctime_sec = static_cast<uint32_t>(st.st_ctime);
